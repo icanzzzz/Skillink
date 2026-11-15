@@ -1,105 +1,85 @@
-import {
-  cp,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readlink,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
-import os from 'node:os';
+import { cp, lstat, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import {
-  getSkillDir,
-  getSkillinkPaths,
-  type SkillinkPaths,
-} from '@skillink/shared';
+import { describe, expect, it } from 'vitest';
+import { getSkillDir, getSkillinkPaths, type SkillinkPaths, type TargetRoute } from '@skillink/shared';
+import { makeSkillSource, tempDir } from '@test-support';
 import { apply } from './apply.js';
 import { importSkill } from './import-skill.js';
 import { createDirectoryLink } from './links.js';
 import { computePackageIntegrity } from './package-graph.js';
-import {
-  createPackageVersion,
-  readPackageFile,
-} from './package-store.js';
-import {
-  addRouteEntry,
-  readRouteFile,
-  writeRouteFile,
-} from './route.js';
+import { createPackageVersion, readPackageFile } from './package-store.js';
+import { addRouteEntry, readRouteFile, writeRouteFile } from './route.js';
 import { addTarget } from './target.js';
 
-const tempDirs: string[] = [];
+type TargetMode = TargetRoute['mode'];
+type LinkKind = 'create-link' | 'create-copy';
 
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+const SKILLS = [['pdf', '1.0.0'], ['pdf', '1.1.0'], ['review', '1.0.0'], ['docs', '1.0.0']] as const;
+const MODES: TargetMode[] = ['link', 'copy'];
+
+interface SeedPackage {
+  name: string;
+  version: string;
+  skills: Record<string, string>;
+  packages?: Record<string, string>;
 }
 
-async function importSkillVersion(
-  home: string,
-  name: string,
-  version: string,
-): Promise<void> {
-  const source = await tempDir(`skillink-apply-source-${name}-${version}-`);
-  await writeFile(path.join(source, 'SKILL.md'), `# ${name} ${version}`, 'utf8');
-  await writeFile(
-    path.join(source, 'content.txt'),
-    `${name}@${version}`,
-    'utf8',
-  );
-  await importSkill({ sourceDir: source, name, version, home });
+const PACKAGES: SeedPackage[] = [
+  { name: 'pdf-pack', version: '1.0.0', skills: { pdf: '1.0.0' } },
+  { name: 'pdf-pack', version: '1.1.0', skills: { pdf: '1.1.0' } },
+  { name: 'pdf-new', version: '1.0.0', skills: { pdf: '1.1.0' } },
+  { name: 'pdf-old', version: '1.0.0', skills: { pdf: '1.0.0' } },
+  { name: 'combo', version: '1.0.0', skills: { pdf: '1.0.0', review: '1.0.0' } },
+  { name: 'base', version: '1.0.0', skills: { review: '1.0.0' } },
+  { name: 'docs-pack', version: '1.0.0', skills: { docs: '1.0.0', review: '1.0.0' } },
+  { name: 'same', version: '1.0.0', skills: { pdf: '1.0.0' } },
+  { name: 'frontend', version: '1.0.0', packages: { base: '1.0.0' }, skills: { pdf: '1.0.0' } },
+];
+
+interface MatrixRow {
+  title: string;
+  entries: Array<{ name: string; requested: string }>;
+  expected: Record<string, string>;
+  creates?: Record<string, number>;
 }
 
-async function setup(): Promise<{
-  paths: SkillinkPaths;
-  targetPath: string;
-}> {
+const MATRIX: MatrixRow[] = [
+  { title: 'pdf-pack resolves pdf 1.0.0', entries: [{ name: 'pdf-pack', requested: '1.0.0' }], expected: { pdf: '1.0.0' } },
+  { title: 'pdf-pack resolves pdf 1.1.0', entries: [{ name: 'pdf-pack', requested: '1.1.0' }], expected: { pdf: '1.1.0' } },
+  { title: 'pdf-new pins pdf 1.1.0', entries: [{ name: 'pdf-new', requested: '1.0.0' }], expected: { pdf: '1.1.0' } },
+  { title: 'pdf-old pins pdf 1.0.0', entries: [{ name: 'pdf-old', requested: '1.0.0' }], expected: { pdf: '1.0.0' } },
+  { title: 'combo projects every skill in the composition', entries: [{ name: 'combo', requested: '1.0.0' }], expected: { pdf: '1.0.0', review: '1.0.0' } },
+  { title: 'base projects the shared review skill', entries: [{ name: 'base', requested: '1.0.0' }], expected: { review: '1.0.0' } },
+  { title: 'docs-pack projects docs and review', entries: [{ name: 'docs-pack', requested: '1.0.0' }], expected: { docs: '1.0.0', review: '1.0.0' } },
+  { title: 'same projects pdf 1.0.0', entries: [{ name: 'same', requested: '1.0.0' }], expected: { pdf: '1.0.0' } },
+  { title: 'frontend projects through its nested base package', entries: [{ name: 'frontend', requested: '1.0.0' }], expected: { pdf: '1.0.0', review: '1.0.0' } },
+  { title: 'deduplicates one skill version required by two packages', entries: [{ name: 'pdf-pack', requested: '1.0.0' }, { name: 'same', requested: '1.0.0' }], expected: { pdf: '1.0.0' }, creates: { pdf: 1 } },
+];
+
+async function setup(): Promise<{ paths: SkillinkPaths; targetPath: string }> {
   const root = await tempDir('skillink-apply-');
-  const home = path.join(root, 'home');
   const targetPath = path.join(root, 'project', 'skills');
   await mkdir(targetPath, { recursive: true });
-  const paths = getSkillinkPaths(home);
+  const paths = getSkillinkPaths(path.join(root, 'home'));
 
-  await importSkillVersion(home, 'pdf', '1.0.0');
-  await importSkillVersion(home, 'pdf', '1.1.0');
-  await importSkillVersion(home, 'review', '1.0.0');
-  await importSkillVersion(home, 'docs', '1.0.0');
-
-  for (const [name, version, skills] of [
-    ['pdf-pack', '1.0.0', { pdf: '1.0.0' }],
-    ['pdf-pack', '1.1.0', { pdf: '1.1.0' }],
-    ['pdf-new', '1.0.0', { pdf: '1.1.0' }],
-    ['pdf-old', '1.0.0', { pdf: '1.0.0' }],
-    ['combo', '1.0.0', { pdf: '1.0.0', review: '1.0.0' }],
-    ['base', '1.0.0', { review: '1.0.0' }],
-    ['docs-pack', '1.0.0', { docs: '1.0.0', review: '1.0.0' }],
-    ['same', '1.0.0', { pdf: '1.0.0' }],
-  ] as const) {
+  for (const [name, version] of SKILLS) {
+    const source = await makeSkillSource({
+      skillMd: `# ${name} ${version}`,
+      files: { 'content.txt': `${name}@${version}` },
+      prefix: `skillink-apply-source-${name}-${version}-`,
+    });
+    await importSkill({ sourceDir: source, name, version, home: paths.home });
+  }
+  for (const entry of PACKAGES) {
     await createPackageVersion({
       paths,
-      name,
-      version,
-      skills,
+      name: entry.name,
+      version: entry.version,
+      skills: entry.skills,
+      packages: entry.packages ?? {},
     });
   }
-  await createPackageVersion({
-    paths,
-    name: 'frontend',
-    version: '1.0.0',
-    packages: { base: '1.0.0' },
-    skills: { pdf: '1.0.0' },
-  });
-  await addTarget({
-    paths,
-    id: 'project-a',
-    path: targetPath,
-    mode: 'link',
-  });
-
+  await addTarget({ paths, id: 'project-a', path: targetPath, mode: 'link' });
   return { paths, targetPath };
 }
 
@@ -107,89 +87,52 @@ async function linkTarget(linkPath: string): Promise<string> {
   return path.resolve(path.dirname(linkPath), await readlink(linkPath));
 }
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
+function kindOf(mode: TargetMode): LinkKind {
+  return mode === 'link' ? 'create-link' : 'create-copy';
+}
+
+async function setTargetMode(paths: SkillinkPaths, mode: TargetMode): Promise<void> {
+  const route = await readRouteFile(paths);
+  route.targets.find((target) => target.id === 'project-a')!.mode = mode;
+  await writeRouteFile(paths, route);
+}
+
+async function addPdfPack(paths: SkillinkPaths, requested = '1.0.0') {
+  await addRouteEntry({ paths, targetId: 'project-a', name: 'pdf-pack', requested });
+}
+
+async function addCombo(paths: SkillinkPaths) {
+  await addRouteEntry({ paths, targetId: 'project-a', name: 'combo', requested: '1.0.0' });
+}
+
+async function rejectsMissing(targetPath: string, name: string): Promise<void> {
+  await expect(lstat(path.join(targetPath, name))).rejects.toMatchObject({ code: 'ENOENT' });
+}
 
 describe('apply', () => {
-  it('projects every skill in a package composition', async () => {
+  it.each(MATRIX)('projects $title', async (row) => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'combo',
-      requested: '1.0.0',
-    });
+    for (const entry of row.entries) {
+      await addRouteEntry({ paths, targetId: 'project-a', ...entry });
+    }
 
     const report = await apply({ paths });
 
     expect(report.ok).toBe(true);
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'create-link', name: 'pdf' }),
-        expect.objectContaining({ kind: 'create-link', name: 'review' }),
-      ]),
-    );
-    expect((await lstat(path.join(targetPath, 'pdf'))).isSymbolicLink()).toBe(
-      true,
-    );
-    expect(
-      (await lstat(path.join(targetPath, 'review'))).isSymbolicLink(),
-    ).toBe(true);
-    await expect(lstat(path.join(targetPath, 'combo'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('projects skills through nested packages', async () => {
-    const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'frontend',
-      requested: '1.0.0',
-    });
-
-    await apply({ paths });
-
-    expect((await lstat(path.join(targetPath, 'pdf'))).isSymbolicLink()).toBe(
-      true,
-    );
-    expect(
-      (await lstat(path.join(targetPath, 'review'))).isSymbolicLink(),
-    ).toBe(true);
-    await expect(
-      lstat(path.join(targetPath, 'frontend')),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('deduplicates the same skill version required by multiple packages', async () => {
-    const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'same',
-      requested: '1.0.0',
-    });
-
-    const report = await apply({ paths });
-
-    const pdfCreates = report.operations.filter(
-      (operation) =>
-        operation.kind === 'create-link' && operation.name === 'pdf',
-    );
-    expect(pdfCreates).toHaveLength(1);
-    expect((await lstat(path.join(targetPath, 'pdf'))).isSymbolicLink()).toBe(
-      true,
-    );
+    for (const [name, version] of Object.entries(row.expected)) {
+      const destination = path.join(targetPath, name);
+      expect((await lstat(destination)).isSymbolicLink()).toBe(true);
+      expect(await linkTarget(destination)).toBe(getSkillDir(paths, name, version));
+    }
+    for (const [name, count] of Object.entries(row.creates ?? {})) {
+      const creates = report.operations.filter(
+        (operation) => operation.kind === 'create-link' && operation.name === name,
+      );
+      expect(creates).toHaveLength(count);
+    }
+    for (const entry of row.entries) {
+      await rejectsMissing(targetPath, entry.name);
+    }
   });
 
   it('rejects different versions of the same skill without changing the target', async () => {
@@ -197,65 +140,61 @@ describe('apply', () => {
     const packageFile = await readPackageFile(paths);
     const route = await readRouteFile(paths);
     const target = route.targets[0]!;
-    target.packages['pdf-new'] = {
-      requested: '1.0.0',
-      resolved: '1.0.0',
-      integrity: computePackageIntegrity(packageFile, [
-        { name: 'pdf-new', version: '1.0.0' },
-      ]),
-      enabled: true,
-    };
-    target.packages['pdf-old'] = {
-      requested: '1.0.0',
-      resolved: '1.0.0',
-      integrity: computePackageIntegrity(packageFile, [
-        { name: 'pdf-old', version: '1.0.0' },
-      ]),
-      enabled: true,
-    };
+    for (const name of ['pdf-new', 'pdf-old']) {
+      target.packages[name] = {
+        requested: '1.0.0',
+        resolved: '1.0.0',
+        integrity: computePackageIntegrity(packageFile, [{ name, version: '1.0.0' }]),
+        enabled: true,
+      };
+    }
     await writeRouteFile(paths, route);
 
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'SKILL_VERSION_CONFLICT',
-    });
-    await expect(lstat(path.join(targetPath, 'pdf'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+    await expect(apply({ paths })).rejects.toMatchObject({ code: 'SKILL_VERSION_CONFLICT' });
+    await rejectsMissing(targetPath, 'pdf');
   });
 
-  it('does not change the target on dry-run', async () => {
+  it.each(MODES)('does not write the target on a dry run (%s mode)', async (mode) => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'combo',
-      requested: '1.0.0',
-    });
+    await addCombo(paths);
+    if (mode === 'copy') {
+      await setTargetMode(paths, mode);
+    }
 
     const report = await apply({ paths, dryRun: true });
 
+    const kind = kindOf(mode);
     expect(report.dryRun).toBe(true);
     expect(report.operations).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'create-link', name: 'pdf' }),
+        expect.objectContaining({ kind, name: 'pdf' }),
+        expect.objectContaining({ kind, name: 'review' }),
       ]),
     );
-    await expect(lstat(path.join(targetPath, 'pdf'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
+    await rejectsMissing(targetPath, 'pdf');
+    await rejectsMissing(targetPath, 'review');
+  });
+
+  it('does not delete a real directory on dry-run', async () => {
+    const { paths, targetPath } = await setup();
+    const destination = path.join(targetPath, 'pdf');
+    await mkdir(destination);
+    await writeFile(path.join(destination, 'keep.txt'), 'keep', 'utf8');
+    await addPdfPack(paths);
+
+    const report = await apply({ paths, dryRun: true });
+
+    expect(report.operations).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'replace-link', name: 'pdf' })]),
+    );
+    expect((await lstat(destination)).isDirectory()).toBe(true);
+    await expect(readFile(path.join(destination, 'keep.txt'), 'utf8')).resolves.toBe('keep');
   });
 
   it('projects a copy target as real directories', async () => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'combo',
-      requested: '1.0.0',
-    });
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
+    await addCombo(paths);
+    await setTargetMode(paths, 'copy');
 
     const report = await apply({ paths });
 
@@ -266,26 +205,18 @@ describe('apply', () => {
         expect.objectContaining({ kind: 'create-copy', name: 'review' }),
       ]),
     );
-    expect((await lstat(path.join(targetPath, 'pdf'))).isDirectory()).toBe(true);
-    expect((await lstat(path.join(targetPath, 'pdf'))).isSymbolicLink()).toBe(
-      false,
-    );
-    await expect(
-      readFile(path.join(targetPath, 'pdf', 'content.txt'), 'utf8'),
-    ).resolves.toBe('pdf@1.0.0');
+    const destination = path.join(targetPath, 'pdf');
+    expect((await lstat(destination)).isDirectory()).toBe(true);
+    expect((await lstat(destination)).isSymbolicLink()).toBe(false);
+    await expect(readFile(path.join(destination, 'content.txt'), 'utf8')).resolves.toBe('pdf@1.0.0');
   });
 
-  it('skips copy entries that already match the skill', async () => {
+  it.each(MODES)('skips entries that already match the skill (%s mode)', async (mode) => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'combo',
-      requested: '1.0.0',
-    });
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
+    await addCombo(paths);
+    if (mode === 'copy') {
+      await setTargetMode(paths, mode);
+    }
     await apply({ paths });
 
     const report = await apply({ paths });
@@ -296,19 +227,16 @@ describe('apply', () => {
         expect.objectContaining({ kind: 'skip', name: 'review' }),
       ]),
     );
+    expect(report.operations.filter((operation) => operation.kind === kindOf(mode))).toHaveLength(0);
+    const destination = path.join(targetPath, 'pdf');
+    expect((await lstat(destination)).isSymbolicLink()).toBe(mode === 'link');
+    expect((await lstat(destination)).isDirectory()).toBe(mode === 'copy');
   });
 
   it('replaces a modified copy and removes extra files', async () => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
+    await addPdfPack(paths);
+    await setTargetMode(paths, 'copy');
     await apply({ paths });
     const destination = path.join(targetPath, 'pdf');
     await writeFile(path.join(destination, 'content.txt'), 'changed', 'utf8');
@@ -317,526 +245,199 @@ describe('apply', () => {
     const report = await apply({ paths });
 
     expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'replace-copy', name: 'pdf' }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ kind: 'replace-copy', name: 'pdf' })]),
     );
-    await expect(
-      readFile(path.join(destination, 'content.txt'), 'utf8'),
-    ).resolves.toBe('pdf@1.0.0');
-    await expect(
-      lstat(path.join(destination, 'extra.txt')),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(path.join(destination, 'content.txt'), 'utf8')).resolves.toBe('pdf@1.0.0');
+    await rejectsMissing(destination, 'extra.txt');
   });
 
-  it('replaces a link in a copy target with a real directory', async () => {
+  interface OccupiedRow {
+    title: string;
+    occupied: 'directory' | 'file' | 'link';
+    mode: TargetMode;
+    expectedKind: 'replace-link' | 'replace-copy';
+  }
+
+  it.each([
+    { title: 'a real directory', occupied: 'directory', mode: 'link', expectedKind: 'replace-link' },
+    { title: 'a regular file', occupied: 'file', mode: 'link', expectedKind: 'replace-link' },
+    { title: 'a link in copy mode', occupied: 'link', mode: 'copy', expectedKind: 'replace-copy' },
+  ] as OccupiedRow[])('replaces $title already present at the destination', async (row) => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
     const destination = path.join(targetPath, 'pdf');
-    await createDirectoryLink(getSkillDir(paths, 'pdf', '1.0.0'), destination);
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
+    if (row.occupied === 'directory') {
+      await mkdir(destination);
+      await writeFile(path.join(destination, 'keep.txt'), 'keep', 'utf8');
+    } else if (row.occupied === 'file') {
+      await writeFile(destination, 'not a skill', 'utf8');
+    } else {
+      await createDirectoryLink(getSkillDir(paths, 'pdf', '1.0.0'), destination);
+    }
+    await addPdfPack(paths);
+    if (row.mode === 'copy') {
+      await setTargetMode(paths, row.mode);
+    }
 
     const report = await apply({ paths });
 
     expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'replace-copy', name: 'pdf' }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ kind: row.expectedKind, name: 'pdf' })]),
     );
-    expect((await lstat(destination)).isDirectory()).toBe(true);
-    expect((await lstat(destination)).isSymbolicLink()).toBe(false);
-  });
-
-  it('does not create copies on dry-run', async () => {
-    const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'combo',
-      requested: '1.0.0',
-    });
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
-
-    const report = await apply({ paths, dryRun: true });
-
-    expect(report.dryRun).toBe(true);
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'create-copy', name: 'pdf' }),
-      ]),
-    );
-    await expect(lstat(path.join(targetPath, 'pdf'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('does not write copies when the source skill is invalid', async () => {
-    const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
-    await rm(path.join(getSkillDir(paths, 'pdf', '1.0.0'), 'SKILL.md'));
-
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'SKILL_MD_MISSING',
-    });
-    await expect(lstat(path.join(targetPath, 'pdf'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('does not write copies when the source integrity is invalid', async () => {
-    const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
-    await writeFile(
-      path.join(getSkillDir(paths, 'pdf', '1.0.0'), 'content.txt'),
-      'tampered',
-      'utf8',
-    );
-
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'SKILL_INTEGRITY_MISMATCH',
-    });
-    await expect(lstat(path.join(targetPath, 'pdf'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('does not create a missing target directory when validation fails', async () => {
-    const { paths } = await setup();
-    const missingTargetPath = path.join(paths.home, '..', 'not-created');
-    await addTarget({
-      paths,
-      id: 'missing-target',
-      path: missingTargetPath,
-      mode: 'link',
-    });
-    const route = await readRouteFile(paths);
-    route.targets.find((target) => target.id === 'missing-target')!.packages = {
-      broken: {
-        requested: '1.0.0',
-        resolved: '1.0.0',
-        integrity: 'sha256-wrong',
-        enabled: true,
-      },
-    };
-    await writeRouteFile(paths, route);
-
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'PACKAGE_NOT_FOUND',
-    });
-    await expect(lstat(missingTargetPath)).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('does not project earlier targets when a later target fails validation', async () => {
-    const { paths, targetPath } = await setup();
-    const secondTargetPath = path.join(
-      await tempDir('skillink-apply-second-'),
-      'skills',
-    );
-    await addTarget({
-      paths,
-      id: 'project-b',
-      path: secondTargetPath,
-      mode: 'link',
-    });
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'docs-pack',
-      requested: '1.0.0',
-    });
-    await addRouteEntry({
-      paths,
-      targetId: 'project-b',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    await rm(getSkillDir(paths, 'pdf', '1.0.0'), {
-      recursive: true,
-      force: true,
-    });
-
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'VERSION_NOT_FOUND',
-    });
-    await expect(lstat(path.join(targetPath, 'docs'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-    await expect(lstat(secondTargetPath)).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('skips links that already point at the correct skill version', async () => {
-    const { paths } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'combo',
-      requested: '1.0.0',
-    });
-    await apply({ paths });
-
-    const report = await apply({ paths });
-
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'skip', name: 'pdf' }),
-        expect.objectContaining({ kind: 'skip', name: 'review' }),
-      ]),
-    );
+    if (row.expectedKind === 'replace-copy') {
+      expect((await lstat(destination)).isDirectory()).toBe(true);
+      expect((await lstat(destination)).isSymbolicLink()).toBe(false);
+    } else {
+      expect((await lstat(destination)).isSymbolicLink()).toBe(true);
+      expect(await linkTarget(destination)).toBe(getSkillDir(paths, 'pdf', '1.0.0'));
+    }
+    if (row.occupied === 'directory') {
+      const replacement = report.operations.find((operation) => operation.kind === 'replace-link');
+      expect(replacement).not.toHaveProperty('previousKind');
+      expect(replacement).not.toHaveProperty('previousSourcePath');
+      await rejectsMissing(destination, 'keep.txt');
+    }
   });
 
   it('replaces a managed skill link when the package version changes', async () => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
+    await addPdfPack(paths);
     await apply({ paths });
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.1.0',
-    });
+    await addPdfPack(paths, '1.1.0');
 
     const report = await apply({ paths });
 
     expect(report.ok).toBe(true);
     expect(report.operations).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          kind: 'replace-link',
-          name: 'pdf',
-          version: '1.1.0',
-        }),
+        expect.objectContaining({ kind: 'replace-link', name: 'pdf', version: '1.1.0' }),
       ]),
     );
-    expect(await linkTarget(path.join(targetPath, 'pdf'))).toBe(
-      getSkillDir(paths, 'pdf', '1.1.0'),
+    expect(await linkTarget(path.join(targetPath, 'pdf'))).toBe(getSkillDir(paths, 'pdf', '1.1.0'));
+  });
+
+  interface UnmanagedRow {
+    title: string;
+    external: 'identical' | 'different' | 'broken';
+    expectedKind: 'skip' | 'replace-link';
+  }
+
+  it.each([
+    { title: 'an unmanaged link whose content matches the skill', external: 'identical', expectedKind: 'skip' },
+    { title: 'an unmanaged link whose content differs from the skill', external: 'different', expectedKind: 'replace-link' },
+    { title: 'a broken link', external: 'broken', expectedKind: 'replace-link' },
+  ] as UnmanagedRow[])('reconciles $title', async (row) => {
+    const { paths, targetPath } = await setup();
+    await addPdfPack(paths);
+    const external = path.join(await tempDir('skillink-apply-external-'), 'pdf-copy');
+    const destination = path.join(targetPath, 'pdf');
+    if (row.external === 'broken') {
+      await mkdir(external);
+      await createDirectoryLink(external, destination);
+      await rm(external, { recursive: true, force: true });
+    } else {
+      await cp(getSkillDir(paths, 'pdf', '1.0.0'), external, { recursive: true });
+      if (row.external === 'different') {
+        await writeFile(path.join(external, 'content.txt'), 'changed', 'utf8');
+      }
+      await createDirectoryLink(external, destination);
+    }
+
+    const report = await apply({ paths });
+
+    expect(report.operations).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: row.expectedKind, name: 'pdf' })]),
+    );
+    expect(await linkTarget(destination)).toBe(
+      row.expectedKind === 'skip' ? path.resolve(external) : getSkillDir(paths, 'pdf', '1.0.0'),
     );
   });
 
   it('leaves entries outside the route untouched', async () => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
+    await addPdfPack(paths);
     await apply({ paths });
     const extraPath = path.join(targetPath, 'review');
-    await createDirectoryLink(
-      getSkillDir(paths, 'review', '1.0.0'),
-      extraPath,
-    );
+    await createDirectoryLink(getSkillDir(paths, 'review', '1.0.0'), extraPath);
 
     const report = await apply({ paths });
 
     expect(report.ok).toBe(true);
     expect((await lstat(extraPath)).isSymbolicLink()).toBe(true);
-    expect(await linkTarget(extraPath)).toBe(
-      getSkillDir(paths, 'review', '1.0.0'),
-    );
+    expect(await linkTarget(extraPath)).toBe(getSkillDir(paths, 'review', '1.0.0'));
   });
 
-  it('replaces a same-name real directory with a managed link', async () => {
-    const { paths, targetPath } = await setup();
-    const destination = path.join(targetPath, 'pdf');
-    await mkdir(destination);
-    await writeFile(path.join(destination, 'keep.txt'), 'keep', 'utf8');
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-
-    const report = await apply({ paths });
-
-    expect(report.ok).toBe(true);
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'replace-link', name: 'pdf' }),
-      ]),
-    );
-    const replacement = report.operations.find(
-      (operation) => operation.kind === 'replace-link',
-    );
-    expect(replacement).not.toHaveProperty('previousKind');
-    expect(replacement).not.toHaveProperty('previousSourcePath');
-    expect((await lstat(destination)).isSymbolicLink()).toBe(true);
-    expect(await linkTarget(destination)).toBe(
-      getSkillDir(paths, 'pdf', '1.0.0'),
-    );
-    await expect(
-      readFile(path.join(destination, 'keep.txt'), 'utf8'),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('replaces a same-name regular file with a managed link', async () => {
-    const { paths, targetPath } = await setup();
-    const destination = path.join(targetPath, 'pdf');
-    await writeFile(destination, 'not a skill', 'utf8');
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-
-    const report = await apply({ paths });
-
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'replace-link', name: 'pdf' }),
-      ]),
-    );
-    expect((await lstat(destination)).isSymbolicLink()).toBe(true);
-    expect(await linkTarget(destination)).toBe(
-      getSkillDir(paths, 'pdf', '1.0.0'),
-    );
-  });
-
-  it('replaces a broken link', async () => {
-    const { paths, targetPath } = await setup();
-    const missing = path.join(
-      await tempDir('skillink-apply-missing-link-'),
-      'gone',
-    );
-    await mkdir(missing);
-    const destination = path.join(targetPath, 'pdf');
-    await createDirectoryLink(missing, destination);
-    await rm(missing, { recursive: true, force: true });
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-
-    const report = await apply({ paths });
-
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'replace-link', name: 'pdf' }),
-      ]),
-    );
-    expect(await linkTarget(destination)).toBe(
-      getSkillDir(paths, 'pdf', '1.0.0'),
-    );
-  });
-
-  it('skips an external link whose content matches the skill', async () => {
-    const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    const external = path.join(
-      await tempDir('skillink-apply-external-identical-'),
-      'pdf-copy',
-    );
-    await cp(getSkillDir(paths, 'pdf', '1.0.0'), external, {
-      recursive: true,
-    });
-    const destination = path.join(targetPath, 'pdf');
-    await createDirectoryLink(external, destination);
-
-    const report = await apply({ paths });
-
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'skip', name: 'pdf' }),
-      ]),
-    );
-    expect(await linkTarget(destination)).toBe(path.resolve(external));
-  });
-
-  it('replaces an external link whose content differs from the skill', async () => {
-    const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    const external = path.join(
-      await tempDir('skillink-apply-external-different-'),
-      'pdf-copy',
-    );
-    await cp(getSkillDir(paths, 'pdf', '1.0.0'), external, {
-      recursive: true,
-    });
-    await writeFile(path.join(external, 'content.txt'), 'changed', 'utf8');
-    const destination = path.join(targetPath, 'pdf');
-    await createDirectoryLink(external, destination);
-
-    const report = await apply({ paths });
-
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'replace-link', name: 'pdf' }),
-      ]),
-    );
-    expect(await linkTarget(destination)).toBe(
-      getSkillDir(paths, 'pdf', '1.0.0'),
-    );
-  });
-
-  it('does not delete a real directory on dry-run', async () => {
-    const { paths, targetPath } = await setup();
-    const destination = path.join(targetPath, 'pdf');
-    await mkdir(destination);
-    await writeFile(path.join(destination, 'keep.txt'), 'keep', 'utf8');
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-
-    const report = await apply({ paths, dryRun: true });
-
-    expect(report.operations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'replace-link', name: 'pdf' }),
-      ]),
-    );
-    expect((await lstat(destination)).isDirectory()).toBe(true);
-    await expect(
-      readFile(path.join(destination, 'keep.txt'), 'utf8'),
-    ).resolves.toBe('keep');
-  });
-
-  it('rejects a route whose skill content is missing', async () => {
+  it('does not create a missing target directory when validation fails', async () => {
     const { paths } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    await rm(getSkillDir(paths, 'pdf', '1.0.0'), {
-      recursive: true,
-      force: true,
-    });
+    const missingTargetPath = path.join(paths.home, '..', 'not-created');
+    await addTarget({ paths, id: 'missing-target', path: missingTargetPath, mode: 'link' });
+    const route = await readRouteFile(paths);
+    route.targets.find((target) => target.id === 'missing-target')!.packages = {
+      broken: { requested: '1.0.0', resolved: '1.0.0', integrity: 'sha256-wrong', enabled: true },
+    };
+    await writeRouteFile(paths, route);
 
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'VERSION_NOT_FOUND',
-    });
+    await expect(apply({ paths })).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
+    await expect(lstat(missingTargetPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('rejects a route whose skill content has no SKILL.md', async () => {
-    const { paths } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    await rm(path.join(getSkillDir(paths, 'pdf', '1.0.0'), 'SKILL.md'));
-
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'SKILL_MD_MISSING',
-    });
-  });
-
-  it('rejects a route whose skill content was modified after import', async () => {
+  it('does not project earlier targets when a later target fails validation', async () => {
     const { paths, targetPath } = await setup();
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'pdf-pack',
-      requested: '1.0.0',
-    });
-    await writeFile(
-      path.join(getSkillDir(paths, 'pdf', '1.0.0'), 'content.txt'),
-      'tampered',
-      'utf8',
-    );
+    const secondTargetPath = path.join(await tempDir('skillink-apply-second-'), 'skills');
+    await addTarget({ paths, id: 'project-b', path: secondTargetPath, mode: 'link' });
+    await addRouteEntry({ paths, targetId: 'project-a', name: 'docs-pack', requested: '1.0.0' });
+    await addRouteEntry({ paths, targetId: 'project-b', name: 'pdf-pack', requested: '1.0.0' });
+    await rm(getSkillDir(paths, 'pdf', '1.0.0'), { recursive: true, force: true });
 
-    await expect(apply({ paths })).rejects.toMatchObject({
-      code: 'SKILL_INTEGRITY_MISMATCH',
-      details: expect.objectContaining({
-        name: 'pdf',
-        version: '1.0.0',
-      }),
-    });
-    await expect(
-      lstat(path.join(targetPath, 'pdf')),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(apply({ paths })).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
+    await rejectsMissing(targetPath, 'docs');
+    await expect(lstat(secondTargetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  interface InvalidContentRow {
+    title: string;
+    mode: TargetMode;
+    broken: 'skill-md' | 'content';
+    code: 'SKILL_MD_MISSING' | 'SKILL_INTEGRITY_MISMATCH';
+  }
+
+  it.each([
+    { title: 'SKILL.md missing in link mode', mode: 'link', broken: 'skill-md', code: 'SKILL_MD_MISSING' },
+    { title: 'SKILL.md missing in copy mode', mode: 'copy', broken: 'skill-md', code: 'SKILL_MD_MISSING' },
+    { title: 'content modified in link mode', mode: 'link', broken: 'content', code: 'SKILL_INTEGRITY_MISMATCH' },
+    { title: 'content modified in copy mode', mode: 'copy', broken: 'content', code: 'SKILL_INTEGRITY_MISMATCH' },
+  ] as InvalidContentRow[])('rejects $title before writing to the target', async (row) => {
+    const { paths, targetPath } = await setup();
+    await addPdfPack(paths);
+    if (row.mode === 'copy') {
+      await setTargetMode(paths, row.mode);
+    }
+    const skillDir = getSkillDir(paths, 'pdf', '1.0.0');
+    if (row.broken === 'skill-md') {
+      await rm(path.join(skillDir, 'SKILL.md'));
+    } else {
+      await writeFile(path.join(skillDir, 'content.txt'), 'tampered', 'utf8');
+    }
+
+    await expect(apply({ paths })).rejects.toMatchObject(
+      row.code === 'SKILL_INTEGRITY_MISMATCH'
+        ? { code: row.code, details: expect.objectContaining({ name: 'pdf', version: '1.0.0' }) }
+        : { code: row.code },
+    );
+    await rejectsMissing(targetPath, 'pdf');
   });
 
   it('rejects unsafe skill references before writing outside the target', async () => {
     const { paths, targetPath } = await setup();
-    await writeFile(
-      paths.skillFile,
-      JSON.stringify({
-        schemaVersion: 2,
-        skills: {
-          '../victim': {
-            versions: {
-              '1.0.0': {
-                integrity: 'sha512-x',
-                fileCount: 1,
-                size: 1,
-              },
-            },
-          },
-        },
-      }),
-      'utf8',
-    );
-    await writeFile(
-      paths.packageFile,
-      JSON.stringify({
-        schemaVersion: 2,
-        packages: {
-          frontend: {
-            versions: {
-              '1.0.0': {
-                packages: {},
-                skills: { '../victim': '1.0.0' },
-              },
-            },
-          },
-        },
-      }),
-      'utf8',
-    );
+    const skillFile = {
+      schemaVersion: 2,
+      skills: { '../victim': { versions: { '1.0.0': { integrity: 'sha512-x', fileCount: 1, size: 1 } } } },
+    };
+    const packageFile = {
+      schemaVersion: 2,
+      packages: { frontend: { versions: { '1.0.0': { packages: {}, skills: { '../victim': '1.0.0' } } } } },
+    };
+    await writeFile(paths.skillFile, JSON.stringify(skillFile), 'utf8');
+    await writeFile(paths.packageFile, JSON.stringify(packageFile), 'utf8');
     const route = await readRouteFile(paths);
     route.targets[0]!.packages.frontend = {
       requested: '1.0.0',
@@ -847,8 +448,6 @@ describe('apply', () => {
     await writeRouteFile(paths, route);
 
     await expect(apply({ paths })).rejects.toThrow();
-    await expect(
-      lstat(path.join(targetPath, '..', 'victim')),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(lstat(path.join(targetPath, '..', 'victim'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

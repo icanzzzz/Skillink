@@ -1,42 +1,20 @@
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   createEmptySkillFile,
   getSkillDir,
   getSkillinkPaths,
   type SkillinkPaths,
 } from '@skillink/shared';
+import { pathExists, tempDir } from '@test-support';
 import { migrateV1ToV2 } from './migrate.js';
 import { readPackageFile, resolvePackageVersion } from './package-store.js';
 import { readRouteFile } from './route.js';
 import { readSkillFile } from './skill-store.js';
 
-const tempDirs: string[] = [];
-
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
 async function setup(): Promise<SkillinkPaths> {
-  const root = await tempDir('skillink-migrate-');
-  return getSkillinkPaths(path.join(root, 'home'));
-}
-
-async function pathExists(target: string): Promise<boolean> {
-  return stat(target)
-    .then(() => true)
-    .catch(() => false);
+  return getSkillinkPaths(path.join(await tempDir('skillink-migrate-'), 'home'));
 }
 
 async function createContent(
@@ -56,45 +34,31 @@ async function createContent(
 function legacyPackage(
   name: string,
   versions: string[],
-  extra: {
-    description?: string;
-    kind?: string;
-    tags?: Record<string, string>;
-  } = {},
+  extra: { description?: string; kind?: string; tags?: Record<string, string> } = {},
 ) {
   return {
     ...extra,
     versions: Object.fromEntries(
       versions.map((version) => [
         version,
-        {
-          integrity: `sha512-${name}-${version}`,
-          source: `skills/${name}/${version}`,
-          fileCount: 1,
-          size: 1,
-          built: false,
-        },
+        { integrity: `sha512-${name}-${version}`, source: `skills/${name}/${version}`, fileCount: 1, size: 1, built: false },
       ]),
     ),
   };
 }
 
-function legacyRoute(
-  packages: Record<string, ReturnType<typeof legacyPackage>>,
-  targets: Array<{
-    id: string;
-    path: string;
-    skills: Record<
-      string,
-      { requested?: string; resolved: string; enabled?: boolean }
-    >;
-  }>,
-) {
+type LegacyPackage = ReturnType<typeof legacyPackage>;
+
+interface LegacyTarget {
+  skills: Record<string, { requested?: string; resolved: string; enabled?: boolean }>;
+}
+
+function legacyRoute(packages: Record<string, LegacyPackage>, targets: LegacyTarget[]) {
   return {
     schemaVersion: 1,
     targets: targets.map((target) => ({
-      id: target.id,
-      path: target.path,
+      id: 'project-a',
+      path: 'C:/tmp/project-a',
       mode: 'link',
       skills: Object.fromEntries(
         Object.entries(target.skills).map(([name, lock]) => {
@@ -102,9 +66,7 @@ function legacyRoute(
           return [
             name,
             {
-              ...(lock.requested !== undefined
-                ? { requested: lock.requested }
-                : {}),
+              ...(lock.requested !== undefined ? { requested: lock.requested } : {}),
               resolved: lock.resolved,
               integrity: version?.integrity,
               source: version?.source,
@@ -119,114 +81,114 @@ function legacyRoute(
 
 async function writeLegacy(
   paths: SkillinkPaths,
-  packages: Record<string, ReturnType<typeof legacyPackage>>,
+  packages: Record<string, LegacyPackage>,
   route: ReturnType<typeof legacyRoute>,
 ): Promise<void> {
   await mkdir(paths.home, { recursive: true });
-  await writeFile(
-    paths.skillsFile,
-    JSON.stringify({ schemaVersion: 1, packages }, null, 2),
-    'utf8',
-  );
+  await writeFile(paths.skillsFile, JSON.stringify({ schemaVersion: 1, packages }, null, 2), 'utf8');
   await writeFile(paths.routeFile, JSON.stringify(route, null, 2), 'utf8');
 }
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
+interface MigrateRow {
+  title: string;
+  packages: Record<string, LegacyPackage>;
+  content: Array<[string, string]>;
+  routeSkills: LegacyTarget['skills'];
+  counts: { skills: number; packages: number; targets: number };
+  resolved: Record<string, string>;
+  versions: Record<string, string[]>;
+  deep?: boolean;
+}
+
+const SUCCESS_ROWS: MigrateRow[] = [
+  {
+    title: 'migrates a package, a skill, and a route target',
+    packages: { demo: legacyPackage('demo', ['1.0.0']) },
+    content: [['demo', '1.0.0']],
+    routeSkills: { demo: { requested: '1.0.0', resolved: '1.0.0' } },
+    counts: { skills: 1, packages: 1, targets: 1 },
+    resolved: { demo: '1.0.0' },
+    versions: { demo: ['1.0.0'] },
+    deep: true,
+  },
+  {
+    title: 'preserves multiple versions and multiple skills',
+    packages: { pdf: legacyPackage('pdf', ['1.0.0', '1.1.0']), review: legacyPackage('review', ['2.0.0']) },
+    content: [['pdf', '1.0.0'], ['pdf', '1.1.0'], ['review', '2.0.0']],
+    routeSkills: { pdf: { requested: '^1.0.0', resolved: '1.1.0' }, review: { requested: '2.0.0', resolved: '2.0.0' } },
+    counts: { skills: 2, packages: 2, targets: 1 },
+    resolved: { pdf: '1.1.0', review: '2.0.0' },
+    versions: { pdf: ['1.0.0', '1.1.0'] },
+  },
+];
+
+interface PreflightRow {
+  title: string;
+  packages: Record<string, LegacyPackage>;
+  content?: Array<[string, string, boolean?]>;
+  routeSkills?: LegacyTarget['skills'];
+  message?: RegExp;
+}
+
+const PREFLIGHT_ROWS: PreflightRow[] = [
+  { title: 'rejects a package with no versions', packages: { empty: legacyPackage('empty', []) }, message: /empty/ },
+  { title: 'rejects missing skill content', packages: { demo: legacyPackage('demo', ['1.0.0']) } },
+  {
+    title: 'rejects content without SKILL.md',
+    packages: { demo: legacyPackage('demo', ['1.0.0'], { kind: 'skill' }) },
+    content: [['demo', '1.0.0', false]],
+  },
+  {
+    title: 'rejects invalid tags',
+    packages: { demo: legacyPackage('demo', ['1.0.0'], { tags: { latest: '9.9.9' } }) },
+    content: [['demo', '1.0.0']],
+  },
+  {
+    title: 'rejects a route reference that resolves to nothing',
+    packages: { demo: legacyPackage('demo', ['1.0.0']) },
+    content: [['demo', '1.0.0']],
+    routeSkills: { demo: { requested: '9.9.9', resolved: '9.9.9' } },
+  },
+];
 
 describe('migrateV1ToV2', () => {
-  it('migrates a package, a skill, and a route target', async () => {
+  it.each(SUCCESS_ROWS)('$title', async (row) => {
     const paths = await setup();
-    const packages = { demo: legacyPackage('demo', ['1.0.0']) };
-    await createContent(paths, 'demo', '1.0.0');
-    await writeLegacy(
-      paths,
-      packages,
-      legacyRoute(packages, [
-        {
-          id: 'project-a',
-          path: 'C:/tmp/project-a',
-          skills: { demo: { requested: '1.0.0', resolved: '1.0.0' } },
-        },
-      ]),
-    );
-
-    const result = await migrateV1ToV2(paths);
-
-    expect(result).toEqual({
-      migrated: true,
-      skillCount: 1,
-      packageCount: 1,
-      targetCount: 1,
-    });
-
-    const skillFile = await readSkillFile(paths);
-    expect(skillFile.skills.demo?.versions['1.0.0']).toMatchObject({
-      integrity: 'sha512-demo-1.0.0',
-      fileCount: 1,
-      size: 1,
-    });
-    expect(skillFile.skills.demo?.versions['1.0.0']).not.toHaveProperty(
-      'source',
-    );
-
-    const packageFile = await readPackageFile(paths);
-    expect(
-      packageFile.packages.demo?.versions['1.0.0']?.skills.demo,
-    ).toBe('1.0.0');
-
-    const route = await readRouteFile(paths);
-    expect(route.targets[0]?.packages.demo?.resolved).toBe('1.0.0');
-    expect(route.targets[0]?.packages.demo?.integrity).toMatch(/^sha256-/);
-
-    expect(await pathExists(paths.skillsFile)).toBe(false);
-    expect(await pathExists(paths.skillFile)).toBe(true);
-    expect(await pathExists(paths.packageFile)).toBe(true);
-  });
-
-  it('preserves multiple versions and multiple skills', async () => {
-    const paths = await setup();
-    const packages = {
-      pdf: legacyPackage('pdf', ['1.0.0', '1.1.0']),
-      review: legacyPackage('review', ['2.0.0']),
-    };
-    await createContent(paths, 'pdf', '1.0.0');
-    await createContent(paths, 'pdf', '1.1.0');
-    await createContent(paths, 'review', '2.0.0');
-    await writeLegacy(
-      paths,
-      packages,
-      legacyRoute(packages, [
-        {
-          id: 'project-a',
-          path: 'C:/tmp/project-a',
-          skills: {
-            pdf: { requested: '^1.0.0', resolved: '1.1.0' },
-            review: { requested: '2.0.0', resolved: '2.0.0' },
-          },
-        },
-      ]),
-    );
+    await writeLegacy(paths, row.packages, legacyRoute(row.packages, [{ skills: row.routeSkills }]));
+    for (const [name, version] of row.content) {
+      await createContent(paths, name, version);
+    }
 
     const result = await migrateV1ToV2(paths);
 
     expect(result).toMatchObject({
       migrated: true,
-      skillCount: 2,
-      packageCount: 2,
-      targetCount: 1,
+      skillCount: row.counts.skills,
+      packageCount: row.counts.packages,
+      targetCount: row.counts.targets,
     });
     const packageFile = await readPackageFile(paths);
-    expect(Object.keys(packageFile.packages.pdf!.versions)).toEqual([
-      '1.0.0',
-      '1.1.0',
-    ]);
     const route = await readRouteFile(paths);
-    expect(route.targets[0]?.packages.pdf?.resolved).toBe('1.1.0');
-    expect(route.targets[0]?.packages.review?.resolved).toBe('2.0.0');
+    for (const [name, version] of Object.entries(row.resolved)) {
+      expect(route.targets[0]?.packages[name]?.resolved).toBe(version);
+      expect(route.targets[0]?.packages[name]?.integrity).toMatch(/^sha256-/);
+    }
+    for (const [name, versions] of Object.entries(row.versions)) {
+      expect(Object.keys(packageFile.packages[name]!.versions)).toEqual(versions);
+    }
+    if (row.deep) {
+      const skillFile = await readSkillFile(paths);
+      expect(skillFile.skills.demo?.versions['1.0.0']).toMatchObject({
+        integrity: 'sha512-demo-1.0.0',
+        fileCount: 1,
+        size: 1,
+      });
+      expect(skillFile.skills.demo?.versions['1.0.0']).not.toHaveProperty('source');
+      expect(packageFile.packages.demo?.versions['1.0.0']?.skills.demo).toBe('1.0.0');
+    }
+    expect(await pathExists(paths.skillsFile)).toBe(false);
+    expect(await pathExists(paths.skillFile)).toBe(true);
+    expect(await pathExists(paths.packageFile)).toBe(true);
   });
 
   it('copies descriptions and tags to both skills and packages', async () => {
@@ -242,13 +204,7 @@ describe('migrateV1ToV2', () => {
     await writeLegacy(
       paths,
       packages,
-      legacyRoute(packages, [
-        {
-          id: 'project-a',
-          path: 'C:/tmp/project-a',
-          skills: { demo: { requested: 'latest', resolved: '1.0.0' } },
-        },
-      ]),
+      legacyRoute(packages, [{ skills: { demo: { requested: 'latest', resolved: '1.0.0' } } }]),
     );
 
     await migrateV1ToV2(paths);
@@ -259,9 +215,7 @@ describe('migrateV1ToV2', () => {
     expect(skillFile.skills.demo?.tags?.latest).toBe('1.0.0');
     expect(packageFile.packages.demo?.description).toBe('Demo skill');
     expect(packageFile.packages.demo?.tags?.latest).toBe('1.0.0');
-    expect(resolvePackageVersion(packageFile, 'demo', 'latest').version).toBe(
-      '1.0.0',
-    );
+    expect(resolvePackageVersion(packageFile, 'demo', 'latest').version).toBe('1.0.0');
 
     const route = await readRouteFile(paths);
     expect(route.targets[0]?.packages.demo?.requested).toBe('latest');
@@ -281,126 +235,25 @@ describe('migrateV1ToV2', () => {
     const paths = await setup();
     await mkdir(paths.home, { recursive: true });
     await writeFile(paths.skillsFile, '{"schemaVersion":1,"packages":{}}', 'utf8');
-    await writeFile(
-      paths.skillFile,
-      JSON.stringify(createEmptySkillFile()),
-      'utf8',
-    );
+    await writeFile(paths.skillFile, JSON.stringify(createEmptySkillFile()), 'utf8');
 
-    await expect(migrateV1ToV2(paths)).rejects.toMatchObject({
-      code: 'PACKAGE_EXISTS',
-    });
+    await expect(migrateV1ToV2(paths)).rejects.toMatchObject({ code: 'PACKAGE_EXISTS' });
     expect(await pathExists(paths.packageFile)).toBe(false);
   });
 
-  it('rejects a package with no versions without writing new files', async () => {
+  it.each(PREFLIGHT_ROWS)('$title without touching the v1 files', async (row) => {
     const paths = await setup();
-    const packages = { empty: legacyPackage('empty', []) };
-    await writeLegacy(
-      paths,
-      packages,
-      legacyRoute(packages, [
-        { id: 'project-a', path: 'C:/tmp/project-a', skills: {} },
-      ]),
-    );
-    const oldSkills = await readFile(paths.skillsFile, 'utf8');
-
-    await expect(migrateV1ToV2(paths)).rejects.toThrow(/empty/);
-
-    expect(await readFile(paths.skillsFile, 'utf8')).toBe(oldSkills);
-    expect(await pathExists(paths.skillFile)).toBe(false);
-    expect(await pathExists(paths.packageFile)).toBe(false);
-  });
-
-  it('rejects missing content and missing SKILL.md', async () => {
-    const missingContent = await setup();
-    const contentPackages = {
-      demo: legacyPackage('demo', ['1.0.0']),
-    };
-    await writeLegacy(
-      missingContent,
-      contentPackages,
-      legacyRoute(contentPackages, [
-        { id: 'project-a', path: 'C:/tmp/project-a', skills: {} },
-      ]),
-    );
-    await expect(migrateV1ToV2(missingContent)).rejects.toMatchObject({
-      code: 'IO_ERROR',
-    });
-
-    const missingSkillMd = await setup();
-    const skillMdPackages = {
-      demo: legacyPackage('demo', ['1.0.0'], { kind: 'skill' }),
-    };
-    await createContent(missingSkillMd, 'demo', '1.0.0', false);
-    await writeLegacy(
-      missingSkillMd,
-      skillMdPackages,
-      legacyRoute(skillMdPackages, [
-        { id: 'project-a', path: 'C:/tmp/project-a', skills: {} },
-      ]),
-    );
-    await expect(migrateV1ToV2(missingSkillMd)).rejects.toMatchObject({
-      code: 'IO_ERROR',
-    });
-  });
-
-  it('rejects invalid tags and missing route references', async () => {
-    const invalidTag = await setup();
-    const tagPackages = {
-      demo: legacyPackage('demo', ['1.0.0'], {
-        tags: { latest: '9.9.9' },
-      }),
-    };
-    await createContent(invalidTag, 'demo', '1.0.0');
-    await writeLegacy(
-      invalidTag,
-      tagPackages,
-      legacyRoute(tagPackages, [
-        { id: 'project-a', path: 'C:/tmp/project-a', skills: {} },
-      ]),
-    );
-    await expect(migrateV1ToV2(invalidTag)).rejects.toMatchObject({
-      code: 'IO_ERROR',
-    });
-
-    const missingRouteRef = await setup();
-    const routePackages = {
-      demo: legacyPackage('demo', ['1.0.0']),
-    };
-    await createContent(missingRouteRef, 'demo', '1.0.0');
-    await writeLegacy(
-      missingRouteRef,
-      routePackages,
-      legacyRoute(routePackages, [
-        {
-          id: 'project-a',
-          path: 'C:/tmp/project-a',
-          skills: { demo: { requested: '9.9.9', resolved: '9.9.9' } },
-        },
-      ]),
-    );
-    await expect(migrateV1ToV2(missingRouteRef)).rejects.toMatchObject({
-      code: 'IO_ERROR',
-    });
-  });
-
-  it('leaves the old skills.json and route unchanged after a failed preflight', async () => {
-    const paths = await setup();
-    const packages = { demo: legacyPackage('demo', ['1.0.0']) };
-    await writeLegacy(
-      paths,
-      packages,
-      legacyRoute(packages, [
-        { id: 'project-a', path: 'C:/tmp/project-a', skills: {} },
-      ]),
-    );
+    const route = legacyRoute(row.packages, [{ skills: row.routeSkills ?? {} }]);
+    await writeLegacy(paths, row.packages, route);
+    for (const [name, version, withSkillMd] of row.content ?? []) {
+      await createContent(paths, name, version, withSkillMd);
+    }
     const oldSkills = await readFile(paths.skillsFile, 'utf8');
     const oldRoute = await readFile(paths.routeFile, 'utf8');
 
-    await expect(migrateV1ToV2(paths)).rejects.toMatchObject({
-      code: 'IO_ERROR',
-    });
+    await expect(migrateV1ToV2(paths)).rejects.toMatchObject(
+      row.message ? { code: 'IO_ERROR', message: row.message } : { code: 'IO_ERROR' },
+    );
 
     expect(await readFile(paths.skillsFile, 'utf8')).toBe(oldSkills);
     expect(await readFile(paths.routeFile, 'utf8')).toBe(oldRoute);
