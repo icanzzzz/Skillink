@@ -13,6 +13,7 @@ build/
 *.tsbuildinfo
 
 # Test output
+.tmp/
 coverage/
 test-results/
 playwright-report/

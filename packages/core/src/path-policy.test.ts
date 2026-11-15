@@ -1,26 +1,15 @@
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdir, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { getSkillinkPaths } from '@skillink/shared';
+import { tempDir } from '@test-support';
 import {
   assertSafeImportSource,
   assertSafeRealTargetPath,
   assertSafeTargetPath,
   isPathInside,
 } from './path-policy.js';
-
-const tempDirs: string[] = [];
-
-async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'skillink-path-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
 
 describe('import source policy', () => {
   it('rejects a configured system directory', async () => {
