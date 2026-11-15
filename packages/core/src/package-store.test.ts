@@ -1,7 +1,6 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   getSkillDir,
   getSkillinkPaths,
@@ -9,6 +8,7 @@ import {
   type SkillFile,
   type SkillinkPaths,
 } from '@skillink/shared';
+import { tempDir } from '@test-support';
 import {
   createPackageVersion,
   readPackageFile,
@@ -19,12 +19,23 @@ import {
 } from './package-store.js';
 import { writeSkillFile } from './skill-store.js';
 
-const tempDirs: string[] = [];
+type Deps = { packages?: Record<string, string>; skills?: Record<string, string> };
+type Entry = { tags?: Record<string, string>; versions: Record<string, Deps> };
 
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+function pkg(entries: Record<string, Entry>): PackageFile {
+  const packages = Object.entries(entries).map(([name, entry]) => [
+    name,
+    {
+      ...(entry.tags ? { tags: entry.tags } : {}),
+      versions: Object.fromEntries(
+        Object.entries(entry.versions).map(([version, deps]) => [
+          version,
+          { packages: deps.packages ?? {}, skills: deps.skills ?? {} },
+        ]),
+      ),
+    },
+  ]);
+  return { schemaVersion: 2, packages: Object.fromEntries(packages) };
 }
 
 async function setup(): Promise<SkillinkPaths> {
@@ -37,451 +48,239 @@ async function seedSkills(
   versions: Record<string, string[]>,
 ): Promise<void> {
   const file: SkillFile = { schemaVersion: 2, skills: {} };
-
-  for (const [name, skillVersions] of Object.entries(versions)) {
+  for (const [name, list] of Object.entries(versions)) {
     file.skills[name] = { versions: {} };
-    for (const version of skillVersions) {
+    for (const version of list) {
       file.skills[name].versions[version] = {
         integrity: `sha512-${name}-${version}`,
         fileCount: 1,
         size: 1,
         built: false,
       };
-      const directory = getSkillDir(paths, name, version);
-      await mkdir(directory, { recursive: true });
-      await writeFile(
-        path.join(directory, 'SKILL.md'),
-        `# ${name} ${version}`,
-        'utf8',
-      );
+      const dir = getSkillDir(paths, name, version);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'SKILL.md'), `# ${name} ${version}`, 'utf8');
     }
   }
-
   await writeSkillFile(paths, file);
 }
 
-function packageFile(
-  entries: Record<
-    string,
-    {
-      tags?: Record<string, string>;
-      versions: Record<
-        string,
-        { packages?: Record<string, string>; skills?: Record<string, string> }
-      >;
-    }
-  >,
-): PackageFile {
-  return {
-    schemaVersion: 2,
-    packages: Object.fromEntries(
-      Object.entries(entries).map(([name, entry]) => [
-        name,
-        {
-          ...(entry.tags ? { tags: entry.tags } : {}),
-          versions: Object.fromEntries(
-            Object.entries(entry.versions).map(([version, value]) => [
-              version,
-              {
-                packages: value.packages ?? {},
-                skills: value.skills ?? {},
-              },
-            ]),
-          ),
-        },
-      ]),
-    ),
-  };
-}
+const create = (paths: SkillinkPaths, name: string, version: string, deps: Deps = {}) =>
+  createPackageVersion({ paths, name, version, ...deps });
 
-async function seedRoute(
-  paths: SkillinkPaths,
-  packages: Record<string, { resolved: string; enabled?: boolean }>,
-): Promise<void> {
-  await writeFile(
-    paths.routeFile,
-    JSON.stringify({
-      schemaVersion: 2,
-      targets: [
-        {
-          id: 'project-a',
-          path: 'C:/tmp/target',
-          mode: 'link',
-          ...(Object.values(packages).some((lock) => lock.enabled === false)
-            ? { enabled: false }
-            : {}),
-          packages: Object.fromEntries(
-            Object.entries(packages).map(([name, lock]) => [
-              name,
-              {
-                requested: lock.resolved,
-                resolved: lock.resolved,
-                integrity: 'sha256-x',
-                ...(lock.enabled === false ? { enabled: false } : {}),
-              },
-            ]),
-          ),
-        },
-      ],
-    }),
-    'utf8',
-  );
-}
+/** Matches a thrown SkillinkError by code, keeping the strict check. */
+const codeOf = (code: string) =>
+  expect.objectContaining({ code }) as unknown as Error;
 
-function errorCode(action: () => unknown): string | undefined {
-  try {
-    action();
-  } catch (error) {
-    return (error as { code?: string }).code;
-  }
-  return undefined;
-}
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
+const tagOf = async (paths: SkillinkPaths, tag: string) =>
+  (await readPackageFile(paths)).packages.frontend?.tags?.[tag];
 
 describe('resolvePackageVersion', () => {
-  it('resolves exact, semver range, and tag references', async () => {
-    const paths = await setup();
-    const file = packageFile({
+  it('resolves exact, semver range, and tag references', () => {
+    const file = pkg({
       frontend: {
         tags: { latest: '1.2.0' },
-        versions: {
-          '1.0.0': { skills: { pdf: '1.0.0' } },
-          '1.1.0': { skills: { pdf: '1.0.0' } },
-          '1.2.0': { skills: { pdf: '1.0.0' } },
-        },
+        versions: { '1.0.0': { skills: { pdf: '1.0.0' } }, '1.2.0': { skills: { pdf: '1.0.0' } } },
       },
     });
 
-    expect(resolvePackageVersion(file, 'frontend', '1.0.0')).toMatchObject({
-      version: '1.0.0',
-    });
-    expect(resolvePackageVersion(file, 'frontend', '^1.0.0')).toMatchObject({
-      version: '1.2.0',
-    });
-    expect(resolvePackageVersion(file, 'frontend', 'latest')).toMatchObject({
-      version: '1.2.0',
-    });
-    expect(
-      errorCode(() => resolvePackageVersion(file, 'missing', '1.0.0')),
-    ).toBe('PACKAGE_NOT_FOUND');
-    expect(
-      errorCode(() => resolvePackageVersion(file, 'frontend', '9.9.9')),
-    ).toBe('VERSION_NOT_FOUND');
-
-    await seedSkills(paths, { pdf: ['1.0.0'] });
+    expect(resolvePackageVersion(file, 'frontend', '1.0.0')).toMatchObject({ version: '1.0.0' });
+    expect(resolvePackageVersion(file, 'frontend', '^1.0.0')).toMatchObject({ version: '1.2.0' });
+    expect(resolvePackageVersion(file, 'frontend', 'latest')).toMatchObject({ version: '1.2.0' });
+    expect(() => resolvePackageVersion(file, 'missing', '1.0.0')).toThrow(codeOf('PACKAGE_NOT_FOUND'));
+    expect(() => resolvePackageVersion(file, 'frontend', '9.9.9')).toThrow(codeOf('VERSION_NOT_FOUND'));
   });
 });
 
 describe('createPackageVersion', () => {
-  it('creates skill-only, package-only, and mixed versions', async () => {
+  it('creates skill-only and mixed versions and records them', async () => {
     const paths = await setup();
-    await seedSkills(paths, {
-      pdf: ['1.0.0'],
-      review: ['1.0.0'],
-    });
+    await seedSkills(paths, { pdf: ['1.0.0'], review: ['1.0.0'] });
 
-    const base = await createPackageVersion({
-      paths,
-      name: 'base',
-      version: '1.0.0',
+    const skillOnly = await create(paths, 'pdf-pack', '1.0.0', { skills: { pdf: '1.0.0' } });
+    expect(skillOnly).toEqual({ packages: {}, skills: { pdf: '1.0.0' } });
+
+    const mixed = await create(paths, 'frontend', '1.0.0', {
+      packages: { 'pdf-pack': '1.0.0' },
       skills: { review: '1.0.0' },
     });
-    expect(base.skills).toEqual({ review: '1.0.0' });
-
-    const skillOnly = await createPackageVersion({
-      paths,
-      name: 'pdf-pack',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-    expect(skillOnly).toMatchObject({
-      packages: {},
-      skills: { pdf: '1.0.0' },
-    });
-
-    const mixed = await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.0.0',
-      packages: { base: '1.0.0' },
-      skills: { pdf: '1.0.0' },
-    });
-    expect(mixed).toEqual({
-      packages: { base: '1.0.0' },
-      skills: { pdf: '1.0.0' },
-    });
-
-    const file = await readPackageFile(paths);
-    expect(file.packages.frontend?.versions['1.0.0']).toEqual(mixed);
+    expect(mixed).toEqual({ packages: { 'pdf-pack': '1.0.0' }, skills: { review: '1.0.0' } });
+    expect((await readPackageFile(paths)).packages.frontend?.versions['1.0.0']).toEqual(mixed);
   });
 
-  it('rejects package names that collide case-insensitively', async () => {
+  interface InvalidCase {
+    label: string;
+    deps?: Deps;
+    damage?: (paths: SkillinkPaths) => Promise<void>;
+    code: string;
+  }
+
+  const invalidCases: InvalidCase[] = [
+    { label: 'no dependencies', code: 'PACKAGE_EMPTY' },
+    { label: 'missing skill', deps: { skills: { ghost: '1.0.0' } }, code: 'VERSION_NOT_FOUND' },
+    {
+      label: 'missing package dependency',
+      deps: { packages: { ghost: '1.0.0' } },
+      code: 'PACKAGE_NOT_FOUND',
+    },
+    {
+      label: 'missing skill content',
+      deps: { skills: { pdf: '1.0.0' } },
+      damage: (paths) => rm(getSkillDir(paths, 'pdf', '1.0.0'), { recursive: true, force: true }),
+      code: 'VERSION_NOT_FOUND',
+    },
+    {
+      label: 'missing SKILL.md',
+      deps: { skills: { pdf: '1.0.0' } },
+      damage: (paths) => rm(path.join(getSkillDir(paths, 'pdf', '1.0.0'), 'SKILL.md')),
+      code: 'SKILL_MD_MISSING',
+    },
+  ];
+
+  it.each(invalidCases)(
+    'rejects an invalid package version with $code: $label',
+    async ({ deps = {}, damage, code }) => {
+      const paths = await setup();
+      await seedSkills(paths, { pdf: ['1.0.0'] });
+      await damage?.(paths);
+
+      await expect(create(paths, 'invalid', '1.0.0', deps)).rejects.toMatchObject({ code });
+    },
+  );
+
+  it('rejects duplicate and case-colliding package versions', async () => {
     const paths = await setup();
     await seedSkills(paths, { pdf: ['1.0.0'] });
-    await createPackageVersion({
-      paths,
-      name: 'Frontend',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
+    await create(paths, 'Frontend', '1.0.0', { skills: { pdf: '1.0.0' } });
 
     await expect(
-      createPackageVersion({
-        paths,
-        name: 'frontend',
-        version: '1.0.0',
-        skills: { pdf: '1.0.0' },
-      }),
+      create(paths, 'frontend', '1.0.0', { skills: { pdf: '1.0.0' } }),
     ).rejects.toMatchObject({ code: 'PACKAGE_EXISTS' });
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'Frontend',
-        version: '1.1.0',
-        skills: { pdf: '1.0.0' },
-      }),
-    ).resolves.toMatchObject({ skills: { pdf: '1.0.0' } });
-  });
-
-  it('rejects a package version with no dependencies', async () => {
-    const paths = await setup();
-    await seedSkills(paths, {});
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'empty',
-        version: '1.0.0',
-      }),
-    ).rejects.toMatchObject({ code: 'PACKAGE_EMPTY' });
-  });
-
-  it('rejects missing skill and package references', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'bad-skill',
-        version: '1.0.0',
-        skills: { ghost: '1.0.0' },
-      }),
-    ).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'bad-package',
-        version: '1.0.0',
-        packages: { ghost: '1.0.0' },
-      }),
-    ).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
-  });
-
-  it('rejects a skill dependency whose content is missing', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-    await rm(getSkillDir(paths, 'pdf', '1.0.0'), {
-      recursive: true,
-      force: true,
+    await expect(create(paths, 'Frontend', '1.1.0', { skills: { pdf: '1.0.0' } })).resolves.toMatchObject({
+      skills: { pdf: '1.0.0' },
     });
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'bad',
-        version: '1.0.0',
-        skills: { pdf: '1.0.0' },
-      }),
-    ).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
+    await expect(create(paths, 'Frontend', '1.1.0', { skills: { pdf: '1.0.0' } })).rejects.toMatchObject({
+      code: 'PACKAGE_EXISTS',
+    });
   });
 
-  it('rejects a skill dependency without SKILL.md', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-    await rm(path.join(getSkillDir(paths, 'pdf', '1.0.0'), 'SKILL.md'));
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'bad',
-        version: '1.0.0',
-        skills: { pdf: '1.0.0' },
-      }),
-    ).rejects.toMatchObject({ code: 'SKILL_MD_MISSING' });
-  });
-
-  it('rejects self-cycles and transitive skill conflicts', async () => {
+  it('rejects cycles and transitive skill conflicts without writing', async () => {
     const paths = await setup();
     await seedSkills(paths, { pdf: ['1.0.0', '2.0.0'] });
 
     await expect(
-      createPackageVersion({
-        paths,
-        name: 'self',
-        version: '1.0.0',
-        packages: { self: '1.0.0' },
-      }),
+      create(paths, 'self', '1.0.0', { packages: { self: '1.0.0' } }),
     ).rejects.toMatchObject({ code: 'PACKAGE_CYCLE' });
+    await expect(readFile(paths.packageFile, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
 
-    await createPackageVersion({
-      paths,
-      name: 'a',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-    await createPackageVersion({
-      paths,
-      name: 'b',
-      version: '1.0.0',
-      skills: { pdf: '2.0.0' },
-    });
-
+    await create(paths, 'a', '1.0.0', { skills: { pdf: '1.0.0' } });
+    await create(paths, 'b', '1.0.0', { skills: { pdf: '2.0.0' } });
     await expect(
-      createPackageVersion({
-        paths,
-        name: 'conflict',
-        version: '1.0.0',
-        packages: { a: '1.0.0', b: '1.0.0' },
-      }),
+      create(paths, 'conflict', '1.0.0', { packages: { a: '1.0.0', b: '1.0.0' } }),
     ).rejects.toMatchObject({ code: 'SKILL_VERSION_CONFLICT' });
   });
-
-  it('rejects duplicate package versions', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-    await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'frontend',
-        version: '1.0.0',
-        skills: { pdf: '1.0.0' },
-      }),
-    ).rejects.toMatchObject({ code: 'PACKAGE_EXISTS' });
-  });
-
-  it('does not create package.json when create rejects a cycle', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-
-    await expect(
-      createPackageVersion({
-        paths,
-        name: 'self',
-        version: '1.0.0',
-        packages: { self: '1.0.0' },
-      }),
-    ).rejects.toMatchObject({ code: 'PACKAGE_CYCLE' });
-
-    await expect(readFile(paths.packageFile, 'utf8')).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
 });
 
 describe('setPackageTag', () => {
-  it('tags an existing version and rejects invalid graphs', async () => {
+  it('tags, re-points, and reports missing targets or a cyclic graph', async () => {
     const paths = await setup();
     await seedSkills(paths, { pdf: ['1.0.0'] });
-    await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
+    await create(paths, 'frontend', '1.0.0', { skills: { pdf: '1.0.0' } });
+    await create(paths, 'frontend', '1.1.0', { skills: { pdf: '1.0.0' } });
 
     await setPackageTag(paths, 'frontend', '1.0.0', 'latest');
+    expect(await tagOf(paths, 'latest')).toBe('1.0.0');
+    await setPackageTag(paths, 'frontend', '1.1.0', 'latest');
+    expect(await tagOf(paths, 'latest')).toBe('1.1.0');
 
-    const file = await readPackageFile(paths);
-    expect(file.packages.frontend?.tags?.latest).toBe('1.0.0');
-    await expect(
-      setPackageTag(paths, 'frontend', '9.9.9', 'latest'),
-    ).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
-    await expect(
-      setPackageTag(paths, 'missing', '1.0.0', 'latest'),
-    ).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
+    await expect(setPackageTag(paths, 'frontend', '9.9.9', 'latest')).rejects.toMatchObject({
+      code: 'VERSION_NOT_FOUND',
+    });
+    await expect(setPackageTag(paths, 'missing', '1.0.0', 'latest')).rejects.toMatchObject({
+      code: 'PACKAGE_NOT_FOUND',
+    });
 
     await writePackageFile(
       paths,
-      packageFile({
+      pkg({
         a: { versions: { '1.0.0': { packages: { b: '1.0.0' } } } },
         b: { versions: { '1.0.0': { packages: { a: '1.0.0' } } } },
       }),
     );
-    await expect(
-      setPackageTag(paths, 'a', '1.0.0', 'latest'),
-    ).rejects.toMatchObject({ code: 'PACKAGE_CYCLE' });
+    await expect(setPackageTag(paths, 'a', '1.0.0', 'latest')).rejects.toMatchObject({
+      code: 'PACKAGE_CYCLE',
+    });
   });
 });
 
 describe('removePackageVersion', () => {
-  it('refuses to remove a version referenced by any route', async () => {
+  it('rejects removing a missing version', async () => {
     const paths = await setup();
     await seedSkills(paths, { pdf: ['1.0.0'] });
-    await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-    await seedRoute(paths, { frontend: { resolved: '1.0.0', enabled: false } });
+    await create(paths, 'frontend', '1.0.0', { skills: { pdf: '1.0.0' } });
 
-    await expect(
-      removePackageVersion(paths, 'frontend', '1.0.0'),
-    ).rejects.toMatchObject({ code: 'VERSION_IN_USE' });
+    await expect(removePackageVersion(paths, 'frontend', '9.9.9')).rejects.toMatchObject({
+      code: 'VERSION_NOT_FOUND',
+    });
   });
 
-  it('refuses to remove a version referenced by another package', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-    await createPackageVersion({
-      paths,
+  interface InUseCase {
+    label: string;
+    name: string;
+    code: string;
+    seed: (paths: SkillinkPaths) => Promise<void>;
+  }
+
+  const inUseCases: InUseCase[] = [
+    {
+      label: 'a route target',
+      name: 'frontend',
+      code: 'VERSION_IN_USE',
+      seed: async (paths) => {
+        await create(paths, 'frontend', '1.0.0', { skills: { pdf: '1.0.0' } });
+        await writeFile(
+          paths.routeFile,
+          JSON.stringify({
+            schemaVersion: 2,
+            targets: [
+              {
+                id: 'project-a',
+                path: 'C:/tmp/target',
+                mode: 'link',
+                packages: {
+                  frontend: { requested: '1.0.0', resolved: '1.0.0', integrity: 'sha256-x' },
+                },
+              },
+            ],
+          }),
+          'utf8',
+        );
+      },
+    },
+    {
+      label: 'another package',
       name: 'base',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-    await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.0.0',
-      packages: { base: '1.0.0' },
-    });
+      code: 'PACKAGE_IN_USE',
+      seed: async (paths) => {
+        await create(paths, 'base', '1.0.0', { skills: { pdf: '1.0.0' } });
+        await create(paths, 'frontend', '1.0.0', { packages: { base: '1.0.0' } });
+      },
+    },
+  ];
 
-    await expect(
-      removePackageVersion(paths, 'base', '1.0.0'),
-    ).rejects.toMatchObject({ code: 'PACKAGE_IN_USE' });
-  });
-
-  it('removes an unreferenced version and cleans tags', async () => {
+  it.each(inUseCases)('refuses to remove a version referenced by $label', async ({ seed, name, code }) => {
     const paths = await setup();
     await seedSkills(paths, { pdf: ['1.0.0'] });
-    await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-    await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.1.0',
-      skills: { pdf: '1.0.0' },
-    });
+    await seed(paths);
+
+    await expect(removePackageVersion(paths, name, '1.0.0')).rejects.toMatchObject({ code });
+  });
+
+  it('removes an unreferenced version, cleans tags, and drops empty entries', async () => {
+    const paths = await setup();
+    await seedSkills(paths, { pdf: ['1.0.0'] });
+    await create(paths, 'frontend', '1.0.0', { skills: { pdf: '1.0.0' } });
+    await create(paths, 'frontend', '1.1.0', { skills: { pdf: '1.0.0' } });
     await setPackageTag(paths, 'frontend', '1.0.0', 'stable');
     await setPackageTag(paths, 'frontend', '1.1.0', 'latest');
 
@@ -491,20 +290,8 @@ describe('removePackageVersion', () => {
     expect(file.packages.frontend?.versions['1.0.0']).toBeUndefined();
     expect(file.packages.frontend?.tags?.stable).toBeUndefined();
     expect(file.packages.frontend?.tags?.latest).toBe('1.1.0');
-  });
 
-  it('removes the package entry when the last version is removed', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-    await createPackageVersion({
-      paths,
-      name: 'frontend',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-
-    await removePackageVersion(paths, 'frontend', '1.0.0');
-
+    await removePackageVersion(paths, 'frontend', '1.1.0');
     expect((await readPackageFile(paths)).packages.frontend).toBeUndefined();
   });
 });

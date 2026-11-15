@@ -1,12 +1,12 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   getSkillDir,
   getSkillinkPaths,
   type SkillinkPaths,
 } from '@skillink/shared';
+import { pathExists, tempDir } from '@test-support';
 import { apply } from './apply.js';
 import { checkPackageSkillReferences } from './package-check.js';
 import { createPackageVersion } from './package-store.js';
@@ -15,20 +15,6 @@ import { importSkill } from './import-skill.js';
 import { readSkillFile, writeSkillFile } from './skill-store.js';
 import { addTarget } from './target.js';
 
-const tempDirs: string[] = [];
-
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
-async function pathExists(target: string): Promise<boolean> {
-  return stat(target)
-    .then(() => true)
-    .catch(() => false);
-}
-
 async function importSkillVersion(
   home: string,
   name: string,
@@ -36,11 +22,7 @@ async function importSkillVersion(
 ): Promise<void> {
   const source = await tempDir(`skillink-check-source-${name}-${version}-`);
   await writeFile(path.join(source, 'SKILL.md'), `# ${name} ${version}`, 'utf8');
-  await writeFile(
-    path.join(source, 'content.txt'),
-    `${name}@${version}`,
-    'utf8',
-  );
+  await writeFile(path.join(source, 'content.txt'), `${name}@${version}`, 'utf8');
   await importSkill({ sourceDir: source, name, version, home });
 }
 
@@ -73,12 +55,6 @@ async function setup(): Promise<{
 
   return { paths, targetPath };
 }
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
 
 describe('checkPackageSkillReferences', () => {
   it('removes target skills when the referenced content is missing', async () => {

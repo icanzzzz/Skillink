@@ -1,14 +1,8 @@
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getSkillDir, getSkillinkPaths } from '@skillink/shared';
+import { tempDir } from '@test-support';
 
 const state = vi.hoisted(() => ({
   failWritePath: '',
@@ -41,14 +35,6 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 import { importSkill } from './import-skill.js';
 import { readSkillFile, removeSkillVersion } from './skill-store.js';
 
-const tempDirs: string[] = [];
-
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
 async function setup() {
   const root = await tempDir('skillink-skill-failure-');
   const home = path.join(root, 'home');
@@ -65,12 +51,9 @@ async function setup() {
   return { home, paths: getSkillinkPaths(home) };
 }
 
-afterEach(async () => {
+afterEach(() => {
   state.failWritePath = '';
   state.failRemovePath = '';
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
 });
 
 describe('skill-store failure handling', () => {

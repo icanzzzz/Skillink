@@ -1,13 +1,13 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   createEmptySkillFile,
   getSkillDir,
   getSkillinkPaths,
   type SkillinkPaths,
 } from '@skillink/shared';
+import { pathExists, tempDir } from '@test-support';
 import {
   readSkillFile,
   removeSkillVersion,
@@ -16,109 +16,66 @@ import {
   writeSkillFile,
 } from './skill-store.js';
 
-const tempDirs: string[] = [];
-
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+async function setup(): Promise<SkillinkPaths> {
+  return getSkillinkPaths(path.join(await tempDir('skillink-skill-store-'), 'home'));
 }
 
-async function setup(): Promise<{ root: string; paths: SkillinkPaths }> {
-  const root = await tempDir('skillink-skill-store-');
-  return { root, paths: getSkillinkPaths(path.join(root, 'home')) };
-}
+const writeJsonFile = (target: string, value: unknown) =>
+  writeFile(target, JSON.stringify(value), 'utf8');
 
-async function pathExists(target: string): Promise<boolean> {
-  return stat(target)
-    .then(() => true)
-    .catch(() => false);
-}
-
-async function writePackageFile(
-  paths: SkillinkPaths,
-  skills: Record<string, string>,
-): Promise<void> {
-  await writeFile(
-    paths.packageFile,
-    JSON.stringify({
-      schemaVersion: 2,
-      packages: {
-        frontend: {
-          versions: {
-            '1.0.0': {
-              packages: {},
-              skills,
-            },
-          },
-        },
-      },
-    }),
-    'utf8',
-  );
-}
-
-async function writeRouteFile(
-  paths: SkillinkPaths,
-  packageName: string,
-  version: string,
-): Promise<void> {
-  await writeFile(
-    paths.routeFile,
-    JSON.stringify({
-      schemaVersion: 2,
-      targets: [
-        {
-          id: 'project-a',
-          path: 'C:/tmp/target',
-          mode: 'link',
-          packages: {
-            [packageName]: {
-              requested: version,
-              resolved: version,
-              integrity: 'sha256-x',
-            },
-          },
-        },
-      ],
-    }),
-    'utf8',
-  );
-}
-
-async function upsertDemo(
-  paths: SkillinkPaths,
-  version = '1.0.0',
-): Promise<{ created: boolean }> {
-  return upsertSkillVersion(paths, {
+const upsertDemo = (paths: SkillinkPaths, version = '1.0.0') =>
+  upsertSkillVersion(paths, {
     name: 'demo',
     version,
     integrity: `sha512-${version}`,
     fileCount: 1,
     size: 10,
   });
+
+async function seedVersionDir(
+  paths: SkillinkPaths,
+  version: string,
+): Promise<string> {
+  const dir = getSkillDir(paths, 'demo', version);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'SKILL.md'), `# demo ${version}`, 'utf8');
+  return dir;
 }
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
+/** A route target whose package closure requires the given skill versions. */
+const routeWithPackage = (version: string) => ({
+  schemaVersion: 2,
+  targets: [
+    {
+      id: 'project-a',
+      path: 'C:/tmp/target',
+      mode: 'link',
+      packages: {
+        frontend: { requested: version, resolved: version, integrity: 'sha256-x' },
+      },
+    },
+  ],
+});
+
+/** A package file whose only version depends on the given skills. */
+const packageWithSkills = (skills: Record<string, string>) => ({
+  schemaVersion: 2,
+  packages: {
+    frontend: { versions: { '1.0.0': { packages: {}, skills } } },
+  },
 });
 
 describe('skill file store', () => {
   it('writes and reads an empty skill file', async () => {
-    const { paths } = await setup();
+    const paths = await setup();
 
     await writeSkillFile(paths, createEmptySkillFile());
 
-    expect(await readSkillFile(paths)).toEqual({
-      schemaVersion: 2,
-      skills: {},
-    });
+    expect(await readSkillFile(paths)).toEqual({ schemaVersion: 2, skills: {} });
   });
 
-  it('creates a skill version without a source path', async () => {
-    const { paths } = await setup();
+  it('creates a version without a source path and reuses the same integrity', async () => {
+    const paths = await setup();
 
     await expect(upsertDemo(paths)).resolves.toEqual({ created: true });
 
@@ -130,17 +87,11 @@ describe('skill file store', () => {
       built: false,
     });
     expect(file.skills.demo?.versions['1.0.0']).not.toHaveProperty('source');
-  });
-
-  it('reuses the same version and integrity', async () => {
-    const { paths } = await setup();
-    await upsertDemo(paths);
-
     await expect(upsertDemo(paths)).resolves.toEqual({ created: false });
   });
 
   it('rejects the same version with different integrity', async () => {
-    const { paths } = await setup();
+    const paths = await setup();
     await upsertDemo(paths);
 
     await expect(
@@ -154,106 +105,85 @@ describe('skill file store', () => {
     ).rejects.toMatchObject({ code: 'PACKAGE_EXISTS' });
   });
 
-  it('tags an existing skill version', async () => {
-    const { paths } = await setup();
+  it('tags an existing version and rejects missing skills or versions', async () => {
+    const paths = await setup();
     await upsertDemo(paths);
 
     await setSkillTag(paths, 'demo', '1.0.0', 'latest');
-
     expect((await readSkillFile(paths)).skills.demo?.tags?.latest).toBe('1.0.0');
-  });
-
-  it('rejects tagging a missing skill or version', async () => {
-    const { paths } = await setup();
-    await upsertDemo(paths);
-
-    await expect(
-      setSkillTag(paths, 'missing', '1.0.0', 'latest'),
-    ).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
-    await expect(
-      setSkillTag(paths, 'demo', '9.9.9', 'latest'),
-    ).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
+    await expect(setSkillTag(paths, 'missing', '1.0.0', 'latest')).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
+    await expect(setSkillTag(paths, 'demo', '9.9.9', 'latest')).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
   });
 });
 
 describe('removeSkillVersion', () => {
-  it('deletes unreferenced content and updates skill.json', async () => {
-    const { paths } = await setup();
+  it('deletes content, keeps remaining versions, and drops the empty entry and parent', async () => {
+    const paths = await setup();
     await upsertDemo(paths, '1.0.0');
     await upsertDemo(paths, '1.1.0');
-    const versionDir = getSkillDir(paths, 'demo', '1.0.0');
-    await mkdir(versionDir, { recursive: true });
-    await writeFile(path.join(versionDir, 'SKILL.md'), 'demo', 'utf8');
+    const firstDir = await seedVersionDir(paths, '1.0.0');
 
     await removeSkillVersion(paths, 'demo', '1.0.0');
 
-    expect(await pathExists(versionDir)).toBe(false);
+    expect(await pathExists(firstDir)).toBe(false);
     const file = await readSkillFile(paths);
     expect(file.skills.demo?.versions['1.0.0']).toBeUndefined();
     expect(file.skills.demo?.versions['1.1.0']).toBeDefined();
-  });
 
-  it('removes the skill entry when the last version is removed', async () => {
-    const { paths } = await setup();
-    await upsertDemo(paths);
-
-    await removeSkillVersion(paths, 'demo', '1.0.0');
-
+    await seedVersionDir(paths, '1.1.0');
+    await removeSkillVersion(paths, 'demo', '1.1.0');
     expect((await readSkillFile(paths)).skills.demo).toBeUndefined();
-  });
-
-  it('removes the empty skill parent directory when the last version is removed', async () => {
-    const { paths } = await setup();
-    await upsertDemo(paths);
-    const versionDir = getSkillDir(paths, 'demo', '1.0.0');
-    await mkdir(versionDir, { recursive: true });
-    await writeFile(path.join(versionDir, 'SKILL.md'), '# demo', 'utf8');
-
-    await removeSkillVersion(paths, 'demo', '1.0.0');
-
     expect(await pathExists(path.join(paths.libraryDir, 'demo'))).toBe(false);
   });
 
-  it('refuses to remove a version referenced by a route package closure', async () => {
-    const { paths } = await setup();
-    await upsertDemo(paths);
-    await writePackageFile(paths, { demo: '1.0.0' });
-    await writeRouteFile(paths, 'frontend', '1.0.0');
+  interface InUseCase {
+    label: string;
+    seed: (paths: SkillinkPaths) => Promise<void>;
+  }
 
-    await expect(
-      removeSkillVersion(paths, 'demo', '1.0.0'),
-    ).rejects.toMatchObject({ code: 'VERSION_IN_USE' });
-  });
+  const inUseCases: InUseCase[] = [
+    {
+      label: 'route package closure',
+      seed: async (paths) => {
+        await writeJsonFile(paths.packageFile, packageWithSkills({ demo: '1.0.0' }));
+        await writeJsonFile(paths.routeFile, routeWithPackage('1.0.0'));
+      },
+    },
+    {
+      label: 'skill tag',
+      seed: async (paths) => {
+        await setSkillTag(paths, 'demo', '1.0.0', 'stable');
+      },
+    },
+  ];
 
-  it('refuses to remove a tagged version', async () => {
-    const { paths } = await setup();
-    await upsertDemo(paths);
-    await setSkillTag(paths, 'demo', '1.0.0', 'stable');
+  it.each(inUseCases)(
+    'refuses to remove a version referenced by a $label',
+    async ({ seed }) => {
+      const paths = await setup();
+      await upsertDemo(paths);
+      await seed(paths);
 
-    await expect(
-      removeSkillVersion(paths, 'demo', '1.0.0'),
-    ).rejects.toMatchObject({ code: 'VERSION_IN_USE' });
-  });
+      await expect(removeSkillVersion(paths, 'demo', '1.0.0')).rejects.toMatchObject({ code: 'VERSION_IN_USE' });
+    },
+  );
 
   it('allows removing a version referenced only by an unused package', async () => {
-    const { paths } = await setup();
+    const paths = await setup();
     await upsertDemo(paths);
-    await writePackageFile(paths, { demo: '1.0.0' });
+    await writeJsonFile(paths.packageFile, packageWithSkills({ demo: '1.0.0' }));
 
-    await expect(
-      removeSkillVersion(paths, 'demo', '1.0.0'),
-    ).resolves.toBeUndefined();
-
+    await expect(removeSkillVersion(paths, 'demo', '1.0.0')).resolves.toBeUndefined();
     expect((await readSkillFile(paths)).skills.demo).toBeUndefined();
     expect(await pathExists(paths.packageFile)).toBe(true);
   });
 
   it('rejects removing a missing version', async () => {
-    const { paths } = await setup();
+    const paths = await setup();
     await upsertDemo(paths);
 
-    await expect(
-      removeSkillVersion(paths, 'demo', '9.9.9'),
-    ).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
+    await expect(removeSkillVersion(paths, 'demo', '9.9.9')).rejects.toMatchObject({
+      code: 'VERSION_NOT_FOUND',
+    });
   });
 });
