@@ -2,19 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { parseSkillDirectoryName } from './skill-directory.js';
 
 describe('parseSkillDirectoryName', () => {
-  it('parses a folder named name@version', () => {
-    expect(parseSkillDirectoryName('pdf@1.2.0')).toEqual({
-      name: 'pdf',
-      version: '1.2.0',
-    });
-  });
-
-  it('uses the last path segment and accepts Windows and POSIX separators', () => {
-    expect(parseSkillDirectoryName('C:\\skills\\pdf@1.2.0')).toEqual({
-      name: 'pdf',
-      version: '1.2.0',
-    });
-    expect(parseSkillDirectoryName('/home/me/skills/pdf@1.2.0/')).toEqual({
+  it.each([
+    'pdf@1.2.0',
+    'C:\\skills\\pdf@1.2.0',
+    '/home/me/skills/pdf@1.2.0/',
+  ])('parses name@version from the last path segment: %s', (value) => {
+    expect(parseSkillDirectoryName(value)).toEqual({
       name: 'pdf',
       version: '1.2.0',
     });

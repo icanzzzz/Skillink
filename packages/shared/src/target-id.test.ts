@@ -11,16 +11,14 @@ describe('target id defaults', () => {
     expect(slugifyTargetId('  __  ')).toBe('target');
   });
 
-  it('reads folder names from Windows and POSIX paths', () => {
+  it('reads the last path segment and prefers an explicit id, then the label, then the folder', () => {
     expect(targetPathBaseName('C:/Projects/ProjectA/skills')).toBe('skills');
     expect(targetPathBaseName('C:\\Projects\\Project A\\skills\\')).toBe(
       'skills',
     );
     expect(targetPathBaseName('/home/me/project-a')).toBe('project-a');
     expect(targetPathBaseName('')).toBe('');
-  });
 
-  it('prefers an explicit id, then the label, then the path folder', () => {
     expect(
       deriveTargetIdDefault({
         id: 'custom',

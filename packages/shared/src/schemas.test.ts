@@ -1,189 +1,92 @@
 import { describe, expect, it } from 'vitest';
 import {
-  PackageFileSchema,
-  RouteFileSchema,
-  SkillFileSchema,
-  createEmptyPackageFile,
-  createEmptyRouteFile,
+  PackageFileSchema, PackageVersionSchema, RouteFileSchema, SkillFileSchema,
+  TargetModeSchema, createEmptyPackageFile, createEmptyRouteFile,
   createEmptySkillFile,
 } from './schemas.js';
 
-const skillVersion = {
-  integrity: 'sha512-abc',
-  fileCount: 2,
-  size: 12,
-};
+const skillVersion = { integrity: 'sha512-abc', fileCount: 2, size: 12 };
 
-describe('skill file schema', () => {
-  it('parses a minimal skill catalog and defaults built to false', () => {
-    const parsed = SkillFileSchema.parse({
+function packageFile(version: unknown) {
+  return {
+    schemaVersion: 2,
+    packages: { frontend: { versions: { '1.0.0': version } } },
+  };
+}
+
+function skillRoute(extra: Record<string, unknown>) {
+  return {
+    schemaVersion: 2,
+    targets: [
+      { id: 'project-a', path: 'C:/Projects/ProjectA/skills', mode: 'link', ...extra },
+    ],
+  };
+}
+
+const unsafeDocuments: Array<
+  [string, { safeParse: (input: unknown) => { success: boolean } }, unknown]
+> = [
+  ['skill name', SkillFileSchema, { schemaVersion: 2, skills: { '../victim': { versions: {} } } }],
+  [
+    'skill version',
+    SkillFileSchema,
+    { schemaVersion: 2, skills: { pdf: { versions: { '..': skillVersion } } } },
+  ],
+  [
+    'package dependency name',
+    PackageFileSchema,
+    packageFile({ packages: { '../victim': '1.0.0' } }),
+  ],
+  ['package dependency version', PackageFileSchema, packageFile({ packages: { lib: '..' } })],
+];
+
+const incompletePackages: Array<[string, unknown, string]> = [
+  [
+    'a package version with no package or skill dependency',
+    packageFile({}),
+    'at least one',
+  ],
+  [
+    'a package entry with no versions',
+    { schemaVersion: 2, packages: { frontend: { versions: {} } } },
+    'at least one version',
+  ],
+];
+
+describe('skill and package schemas', () => {
+  it('parses a valid skill, package, and route document with defaults applied', () => {
+    const skillFile = SkillFileSchema.parse({
       schemaVersion: 2,
-      skills: {
-        pdf: {
-          description: 'PDF tools',
-          tags: { latest: '1.0.0' },
-          versions: {
-            '1.0.0': skillVersion,
-          },
-        },
-      },
+      skills: { pdf: { versions: { '1.0.0': skillVersion } } },
     });
-
-    expect(parsed.skills.pdf?.versions['1.0.0']).toEqual({
+    expect(skillFile.skills.pdf?.versions['1.0.0']).toEqual({
       ...skillVersion,
       built: false,
     });
-  });
 
-  it('rejects a skill version without integrity', () => {
-    const result = SkillFileSchema.safeParse({
-      schemaVersion: 2,
-      skills: {
-        pdf: {
-          versions: {
-            '1.0.0': {
-              fileCount: 2,
-              size: 12,
-            },
-          },
-        },
-      },
-    });
-
-    expect(result.success).toBe(false);
-  });
-
-  it('rejects unsafe skill names and versions', () => {
-    expect(
-      SkillFileSchema.safeParse({
-        schemaVersion: 2,
-        skills: {
-          '../victim': {
-            versions: { '1.0.0': skillVersion },
-          },
-        },
-      }).success,
-    ).toBe(false);
-
-    expect(
-      SkillFileSchema.safeParse({
-        schemaVersion: 2,
-        skills: {
-          pdf: {
-            versions: { '..': skillVersion },
-          },
-        },
-      }).success,
-    ).toBe(false);
-  });
-});
-
-describe('package file schema', () => {
-  function packageFile(version: unknown) {
-    return {
-      schemaVersion: 2,
-      packages: {
-        frontend: {
-          versions: {
-            '1.0.0': version,
-          },
-        },
-      },
-    };
-  }
-
-  it('parses skill-only, package-only, and mixed package versions', () => {
-    const skillOnly = PackageFileSchema.parse(
-      packageFile({ skills: { pdf: '1.0.0' } }),
-    );
-    expect(skillOnly.packages.frontend?.versions['1.0.0']).toEqual({
+    expect(PackageFileSchema.parse(packageFile({ skills: { pdf: '1.0.0' } })).packages
+      .frontend?.versions['1.0.0']).toEqual({ packages: {}, skills: { pdf: '1.0.0' } });
+    expect(PackageVersionSchema.parse({ skills: { pdf: '1.0.0' } })).toEqual({
       packages: {},
       skills: { pdf: '1.0.0' },
     });
-
-    const packageOnly = PackageFileSchema.parse(
-      packageFile({ packages: { base: '2.0.0' } }),
-    );
-    expect(packageOnly.packages.frontend?.versions['1.0.0']).toEqual({
-      packages: { base: '2.0.0' },
+    expect(PackageVersionSchema.parse({ packages: { lib: '2.0.0' } })).toEqual({
+      packages: { lib: '2.0.0' },
       skills: {},
     });
-
-    const mixed = PackageFileSchema.parse(
-      packageFile({
-        packages: { base: '2.0.0' },
+    expect(
+      PackageVersionSchema.parse({
+        packages: { lib: '2.0.0' },
         skills: { pdf: '1.0.0' },
       }),
-    );
-    expect(mixed.packages.frontend?.versions['1.0.0']).toEqual({
-      packages: { base: '2.0.0' },
-      skills: { pdf: '1.0.0' },
-    });
-  });
+    ).toEqual({ packages: { lib: '2.0.0' }, skills: { pdf: '1.0.0' } });
 
-  it('rejects a package version with no package or skill dependency', () => {
-    const result = PackageFileSchema.safeParse(
-      packageFile({ packages: {}, skills: {} }),
-    );
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0]?.message).toContain('at least one');
-    }
-  });
-
-  it('rejects a package entry with no versions', () => {
-    const result = PackageFileSchema.safeParse({
-      schemaVersion: 2,
+    const route = RouteFileSchema.parse(skillRoute({
       packages: {
-        frontend: {
-          versions: {},
-        },
+        frontend: { requested: '^1.0.0', resolved: '1.0.0', integrity: 'sha256-abc' },
       },
-    });
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0]?.message).toContain('at least one version');
-    }
-  });
-
-  it('rejects unsafe package dependency names and versions', () => {
-    expect(
-      PackageFileSchema.safeParse(
-        packageFile({ packages: {}, skills: { '../victim': '1.0.0' } }),
-      ).success,
-    ).toBe(false);
-    expect(
-      PackageFileSchema.safeParse(
-        packageFile({ packages: { base: '..' }, skills: {} }),
-      ).success,
-    ).toBe(false);
-  });
-});
-
-describe('route file schema', () => {
-  it('parses a target with package locks', () => {
-    const parsed = RouteFileSchema.parse({
-      schemaVersion: 2,
-      targets: [
-        {
-          id: 'project-a',
-          label: 'Project A',
-          path: 'C:/Projects/ProjectA/skills',
-          mode: 'link',
-          packages: {
-            frontend: {
-              requested: '^1.0.0',
-              resolved: '1.0.0',
-              integrity: 'sha256-abc',
-            },
-          },
-        },
-      ],
-    });
-
-    expect(parsed.targets[0]?.packages.frontend).toEqual({
+    }));
+    expect(route.targets[0]?.packages.frontend).toEqual({
       requested: '^1.0.0',
       resolved: '1.0.0',
       integrity: 'sha256-abc',
@@ -191,57 +94,43 @@ describe('route file schema', () => {
     });
   });
 
-  it('rejects the old skills key without packages', () => {
-    const result = RouteFileSchema.safeParse({
+  it('rejects a skill version without integrity', () => {
+    expect(SkillFileSchema.safeParse({
       schemaVersion: 2,
-      targets: [
-        {
-          id: 'project-a',
-          path: 'C:/Projects/ProjectA/skills',
-          mode: 'link',
-          skills: {},
-        },
-      ],
-    });
-
-    expect(result.success).toBe(false);
+      skills: { pdf: { versions: { '1.0.0': { fileCount: 1, size: 2 } } } },
+    }).success).toBe(false);
   });
 
-  it('rejects a route that carries both packages and a legacy skills key', () => {
-    const result = RouteFileSchema.safeParse({
-      schemaVersion: 2,
-      targets: [
-        {
-          id: 'project-a',
-          path: 'C:/Projects/ProjectA/skills',
-          mode: 'link',
-          packages: {},
-          skills: {},
-        },
-      ],
-    });
+  it.each(unsafeDocuments)('rejects an unsafe %s', (_label, schema, input) => {
+    expect(schema.safeParse(input).success).toBe(false);
+  });
 
+  it.each(incompletePackages)('rejects %s', (_label, input, expectedMessage) => {
+    const result = PackageFileSchema.safeParse(input);
     expect(result.success).toBe(false);
+    if (result.success) {
+      throw new Error('expected the package document to be rejected');
+    }
+    expect(result.error.issues[0]?.message).toContain(expectedMessage);
+  });
+
+  it.each([
+    ['a legacy skills key without packages', { skills: { pdf: '1.0.0' } }],
+    [
+      'both packages and a legacy skills key',
+      {
+        packages: { frontend: { resolved: '1.0.0', integrity: 'sha256-abc' } },
+        skills: { pdf: '1.0.0' },
+      },
+    ],
+  ])('rejects a route target that carries %s', (_label, extra) => {
+    expect(RouteFileSchema.safeParse(skillRoute(extra)).success).toBe(false);
   });
 
   it('rejects an unknown target mode', () => {
-    const result = RouteFileSchema.safeParse({
-      schemaVersion: 2,
-      targets: [
-        {
-          id: 'project-a',
-          path: 'C:/Projects/ProjectA/skills',
-          mode: 'hardlink-everything',
-          packages: {},
-        },
-      ],
-    });
-
-    expect(result.success).toBe(false);
+    expect(TargetModeSchema.safeParse('hardlink-everything').success).toBe(false);
   });
-});
 
-describe('empty config constructors', () => {
   it('creates empty v2 configs', () => {
     expect(createEmptySkillFile()).toEqual({ schemaVersion: 2, skills: {} });
     expect(createEmptyPackageFile()).toEqual({ schemaVersion: 2, packages: {} });
