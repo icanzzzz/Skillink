@@ -1,27 +1,17 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   getSkillinkPaths,
   type RouteFile,
   type SkillFile,
 } from '@skillink/shared';
+import { tempDir } from '@test-support';
 import { checkSkillContent } from './skills.js';
 
-const tempDirs: string[] = [];
-
 async function tempPaths() {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'skillink-doctor-skills-'));
-  tempDirs.push(dir);
-  return getSkillinkPaths(dir);
+  return getSkillinkPaths(await tempDir('skillink-doctor-skills-'));
 }
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
 
 const emptyRoute: RouteFile = { schemaVersion: 2, targets: [] };
 const emptyPackages = { schemaVersion: 2 as const, packages: {} };

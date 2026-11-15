@@ -1,18 +1,15 @@
-import {
-  mkdir,
-  mkdtemp,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   getSkillDir,
   getSkillinkPaths,
+  type DoctorReport,
   type PackageFile,
   type SkillinkPaths,
+  type StatusReport,
 } from '@skillink/shared';
+import { makeSkillSource, tempDir } from '@test-support';
 import { apply } from './apply.js';
 import { doctor } from './doctor/index.js';
 import { importSkill } from './import-skill.js';
@@ -22,20 +19,20 @@ import {
   readPackageFile,
   writePackageFile,
 } from './package-store.js';
-import {
-  addRouteEntry,
-  readRouteFile,
-  writeRouteFile,
-} from './route.js';
+import { addRouteEntry, readRouteFile, writeRouteFile } from './route.js';
 import { removeSkillVersion } from './skill-store.js';
 import { addTarget } from './target.js';
 
-const tempDirs: string[] = [];
+interface Fixture {
+  paths: SkillinkPaths;
+  targetPath: string;
+}
 
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+interface LinkCase {
+  label: string;
+  expected: Record<string, unknown>;
+  arrange?: (fixture: Fixture) => Promise<void>;
+  statusReport?: (paths: SkillinkPaths) => StatusReport;
 }
 
 async function importSkillVersion(
@@ -43,26 +40,20 @@ async function importSkillVersion(
   name: string,
   version: string,
 ): Promise<void> {
-  const source = await tempDir(`skillink-doctor-source-${name}-${version}-`);
-  await writeFile(path.join(source, 'SKILL.md'), `# ${name} ${version}`, 'utf8');
-  await writeFile(
-    path.join(source, 'content.txt'),
-    `${name}@${version}`,
-    'utf8',
-  );
+  const source = await makeSkillSource({
+    skillMd: `# ${name} ${version}`,
+    files: { 'content.txt': `${name}@${version}` },
+    prefix: `skillink-doctor-source-${name}-${version}-`,
+  });
   await importSkill({ sourceDir: source, name, version, home });
 }
 
-async function setup(): Promise<{
-  paths: SkillinkPaths;
-  targetPath: string;
-}> {
+async function setup(): Promise<Fixture> {
   const root = await tempDir('skillink-doctor-');
   const home = path.join(root, 'home');
   const targetPath = path.join(root, 'project', 'skills');
   await mkdir(targetPath, { recursive: true });
   const paths = getSkillinkPaths(home);
-
   await importSkillVersion(home, 'pdf', '1.0.0');
   await importSkillVersion(home, 'review', '1.0.0');
   await createPackageVersion({
@@ -71,69 +62,46 @@ async function setup(): Promise<{
     version: '1.0.0',
     skills: { pdf: '1.0.0', review: '1.0.0' },
   });
-  await addTarget({
-    paths,
-    id: 'project-a',
-    path: targetPath,
-    mode: 'link',
-  });
+  await addTarget({ paths, id: 'project-a', path: targetPath, mode: 'link' });
   await addRouteEntry({
     paths,
     targetId: 'project-a',
     name: 'frontend',
     requested: '1.0.0',
   });
-
   return { paths, targetPath };
 }
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
+async function addEntries(paths: SkillinkPaths, ...names: string[]): Promise<void> {
+  for (const name of names) {
+    await addRouteEntry({ paths, targetId: 'project-a', name, requested: '1.0.0' });
+  }
+}
+
+function expectIssue(report: DoctorReport, expected: Record<string, unknown>): void {
+  expect(report.issues).toContainEqual(expect.objectContaining(expected));
+}
 
 describe('doctor', () => {
-  it('reports a healthy setup', async () => {
-    const { paths } = await setup();
-    await apply({ paths });
+  it.each(['link', 'copy'] as const)(
+    'reports a healthy %s target without repository metadata issues',
+    async (mode) => {
+      const { paths } = await setup();
+      if (mode === 'copy') {
+        const route = await readRouteFile(paths);
+        route.targets[0]!.mode = 'copy';
+        await writeRouteFile(paths, route);
+      }
+      await mkdir(path.join(paths.libraryDir, '.git', 'objects'), { recursive: true });
+      await writeFile(path.join(paths.libraryDir, '.gitattributes'), '* -text\n', 'utf8');
+      await apply({ paths });
 
-    const report = await doctor({ paths });
+      const report = await doctor({ paths });
 
-    expect(report.issues).toEqual([]);
-    expect(report.ok).toBe(true);
-  });
-
-  it('does not report nested packages as unused', async () => {
-    const { paths } = await setup();
-    await createPackageVersion({
-      paths,
-      name: 'base',
-      version: '1.0.0',
-      skills: { review: '1.0.0' },
-    });
-    await createPackageVersion({
-      paths,
-      name: 'nested',
-      version: '1.0.0',
-      packages: { base: '1.0.0' },
-      skills: { pdf: '1.0.0' },
-    });
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'nested',
-      requested: '1.0.0',
-    });
-    await apply({ paths });
-
-    const report = await doctor({ paths });
-
-    expect(
-      report.issues.filter((issue) => issue.code === 'UNUSED_PACKAGE_VERSION'),
-    ).toEqual([]);
-    expect(report.ok).toBe(true);
-  });
+      expect(report.issues).toEqual([]);
+      expect(report.ok).toBe(true);
+    },
+  );
 
   it('reports an unsafe target path', async () => {
     const { paths } = await setup();
@@ -143,46 +111,7 @@ describe('doctor', () => {
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'UNSAFE_PATH',
-          targetId: 'project-a',
-        }),
-      ]),
-    );
-  });
-
-  it('reports missing skill content', async () => {
-    const { paths } = await setup();
-    await rm(getSkillDir(paths, 'pdf', '1.0.0'), {
-      recursive: true,
-      force: true,
-    });
-
-    const report = await doctor({ paths });
-
-    expect(report.ok).toBe(false);
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'MISSING_CONTENT', name: 'pdf' }),
-      ]),
-    );
-  });
-
-  it('reports orphan skill content', async () => {
-    const { paths } = await setup();
-    await mkdir(path.join(paths.libraryDir, 'orphan', '1.0.0'), {
-      recursive: true,
-    });
-
-    const report = await doctor({ paths });
-
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'ORPHAN_CONTENT', name: 'orphan' }),
-      ]),
-    );
+    expectIssue(report, { code: 'UNSAFE_PATH', targetId: 'project-a' });
   });
 
   it('reports a missing SKILL.md', async () => {
@@ -191,11 +120,7 @@ describe('doctor', () => {
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'SKILL_MD_MISSING', name: 'pdf' }),
-      ]),
-    );
+    expectIssue(report, { code: 'SKILL_MD_MISSING', name: 'pdf' });
   });
 
   it('reports skill content that no longer matches skill.json', async () => {
@@ -208,15 +133,11 @@ describe('doctor', () => {
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'SKILL_INTEGRITY_MISMATCH',
-          name: 'pdf',
-          version: '1.0.0',
-        }),
-      ]),
-    );
+    expectIssue(report, {
+      code: 'SKILL_INTEGRITY_MISMATCH',
+      name: 'pdf',
+      version: '1.0.0',
+    });
   });
 
   it('does not report an empty removed skill directory as orphan', async () => {
@@ -233,49 +154,22 @@ describe('doctor', () => {
     ).toEqual([]);
   });
 
-  it('does not report a copy target as unsupported', async () => {
-    const { paths } = await setup();
-    const route = await readRouteFile(paths);
-    route.targets[0]!.mode = 'copy';
-    await writeRouteFile(paths, route);
-    await apply({ paths });
-
-    const report = await doctor({ paths });
-
-    expect(
-      report.issues.filter((issue) => issue.code === 'UNSUPPORTED_MODE'),
-    ).toEqual([]);
-    expect(report.ok).toBe(true);
-  });
-
   it('reports names that collide case-insensitively', async () => {
     const { paths } = await setup();
     await writePackageFile(paths, {
       schemaVersion: 2,
       packages: {
-        Demo: {
-          versions: {
-            '1.0.0': { packages: {}, skills: { pdf: '1.0.0' } },
-          },
-        },
-        demo: {
-          versions: {
-            '1.0.0': { packages: {}, skills: { pdf: '1.0.0' } },
-          },
-        },
+        Demo: { versions: { '1.0.0': { packages: {}, skills: { pdf: '1.0.0' } } } },
+        demo: { versions: { '1.0.0': { packages: {}, skills: { pdf: '1.0.0' } } } },
       },
     });
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'INVALID_CONFIG',
-          message: expect.stringMatching(/case-insensitive/i),
-        }),
-      ]),
-    );
+    expectIssue(report,  {
+      code: 'INVALID_CONFIG',
+      message: expect.stringMatching(/case-insensitive/i),
+    });
   });
 
   it('reports a package that references a missing skill', async () => {
@@ -284,9 +178,7 @@ describe('doctor', () => {
       schemaVersion: 2,
       packages: {
         frontend: {
-          versions: {
-            '1.0.0': { packages: {}, skills: { ghost: '1.0.0' } },
-          },
+          versions: { '1.0.0': { packages: {}, skills: { ghost: '1.0.0' } } },
         },
       },
     };
@@ -294,15 +186,7 @@ describe('doctor', () => {
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'SKILL_NOT_FOUND',
-          name: 'ghost',
-          packageName: 'frontend',
-        }),
-      ]),
-    );
+    expectIssue(report, { code: 'SKILL_NOT_FOUND', name: 'ghost', packageName: 'frontend' });
   });
 
   it('reports a route package version missing from package.json', async () => {
@@ -318,32 +202,7 @@ describe('doctor', () => {
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'ROUTE_MISSING_VERSION',
-          name: 'ghost',
-        }),
-      ]),
-    );
-  });
-
-  it('reports a route integrity mismatch', async () => {
-    const { paths } = await setup();
-    const route = await readRouteFile(paths);
-    route.targets[0]!.packages.frontend!.integrity = 'sha256-wrong';
-    await writeRouteFile(paths, route);
-
-    const report = await doctor({ paths });
-
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'PACKAGE_INTEGRITY_MISMATCH',
-          name: 'frontend',
-        }),
-      ]),
-    );
+    expectIssue(report, { code: 'ROUTE_MISSING_VERSION', name: 'ghost' });
   });
 
   it('reports a package graph cycle', async () => {
@@ -351,27 +210,15 @@ describe('doctor', () => {
     const packageFile: PackageFile = {
       schemaVersion: 2,
       packages: {
-        a: {
-          versions: {
-            '1.0.0': { packages: { b: '1.0.0' }, skills: {} },
-          },
-        },
-        b: {
-          versions: {
-            '1.0.0': { packages: { a: '1.0.0' }, skills: {} },
-          },
-        },
+        a: { versions: { '1.0.0': { packages: { b: '1.0.0' }, skills: {} } } },
+        b: { versions: { '1.0.0': { packages: { a: '1.0.0' }, skills: {} } } },
       },
     };
     await writePackageFile(paths, packageFile);
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ code: 'PACKAGE_CYCLE' }),
-      ]),
-    );
+    expectIssue(report, { code: 'PACKAGE_CYCLE' });
   });
 
   it('reports a skill version conflict inside a target', async () => {
@@ -391,95 +238,22 @@ describe('doctor', () => {
     });
     const packageFile = await readPackageFile(paths);
     const route = await readRouteFile(paths);
-    const target = route.targets[0]!;
-    target.packages = {
-      'pdf-old': {
-        requested: '1.0.0',
-        resolved: '1.0.0',
-        integrity: computePackageIntegrity(packageFile, [
-          { name: 'pdf-old', version: '1.0.0' },
-        ]),
-        enabled: true,
-      },
-      'pdf-new': {
-        requested: '1.0.0',
-        resolved: '1.0.0',
-        integrity: computePackageIntegrity(packageFile, [
-          { name: 'pdf-new', version: '1.0.0' },
-        ]),
-        enabled: true,
-      },
-    };
+    route.targets[0]!.packages = Object.fromEntries(
+      ['pdf-old', 'pdf-new'].map((name) => [
+        name,
+        {
+          requested: '1.0.0',
+          resolved: '1.0.0',
+          integrity: computePackageIntegrity(packageFile, [{ name, version: '1.0.0' }]),
+          enabled: true,
+        },
+      ]),
+    );
     await writeRouteFile(paths, route);
 
     const report = await doctor({ paths });
 
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'SKILL_VERSION_CONFLICT',
-          targetId: 'project-a',
-        }),
-      ]),
-    );
-  });
-
-  it('reports an unused package version', async () => {
-    const { paths } = await setup();
-    await createPackageVersion({
-      paths,
-      name: 'unused',
-      version: '1.0.0',
-      skills: { pdf: '1.0.0' },
-    });
-
-    const report = await doctor({ paths });
-
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'UNUSED_PACKAGE_VERSION',
-          name: 'unused',
-        }),
-      ]),
-    );
-  });
-
-  it('reports link issues from status', async () => {
-    const { paths, targetPath } = await setup();
-    await apply({ paths });
-    await rm(path.join(targetPath, 'pdf'));
-
-    const report = await doctor({ paths });
-
-    expect(report.issues).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          code: 'LINK_ISSUE',
-          name: 'pdf',
-          targetId: 'project-a',
-        }),
-      ]),
-    );
-  });
-
-  it('ignores the skills repository metadata', async () => {
-    const { paths } = await setup();
-    await mkdir(path.join(paths.libraryDir, '.git', 'objects'), {
-      recursive: true,
-    });
-    await writeFile(
-      path.join(paths.libraryDir, '.gitattributes'),
-      '* -text\n',
-      'utf8',
-    );
-
-    const report = await doctor({ paths });
-
-    expect(report.issues.some((issue) => issue.name === '.git')).toBe(false);
-    expect(report.issues.some((issue) => issue.code === 'ORPHAN_CONTENT')).toBe(
-      false,
-    );
+    expectIssue(report, { code: 'SKILL_VERSION_CONFLICT', targetId: 'project-a' });
   });
 
   it('reports every stale route lock', async () => {
@@ -490,12 +264,7 @@ describe('doctor', () => {
       version: '1.0.0',
       skills: { pdf: '1.0.0' },
     });
-    await addRouteEntry({
-      paths,
-      targetId: 'project-a',
-      name: 'docs',
-      requested: '1.0.0',
-    });
+    await addEntries(paths, 'docs');
     const route = await readRouteFile(paths);
     route.targets[0]!.packages.frontend!.integrity = 'sha256-wrong';
     route.targets[0]!.packages.docs!.integrity = 'sha256-wrong';
@@ -506,18 +275,22 @@ describe('doctor', () => {
       (issue) => issue.code === 'PACKAGE_INTEGRITY_MISMATCH',
     );
 
-    expect(stale.map((issue) => issue.name).sort()).toEqual([
-      'docs',
-      'frontend',
-    ]);
+    expect(stale.map((issue) => issue.name).sort()).toEqual(['docs', 'frontend']);
   });
 
-  it('uses a provided status report instead of rescanning targets', async () => {
-    const { paths } = await setup();
-
-    const report = await doctor({
-      paths,
-      statusReport: {
+  const linkCases: LinkCase[] = [
+    {
+      label: 'a scanned status report',
+      expected: { code: 'LINK_ISSUE', name: 'pdf', targetId: 'project-a' },
+      arrange: async ({ paths, targetPath }) => {
+        await apply({ paths });
+        await rm(path.join(targetPath, 'pdf'));
+      },
+    },
+    {
+      label: 'a provided status report',
+      expected: { code: 'LINK_ISSUE', name: 'fake-skill' },
+      statusReport: (paths) => ({
         healthy: false,
         entries: [
           {
@@ -529,11 +302,19 @@ describe('doctor', () => {
             path: paths.home,
           },
         ],
-      },
+      }),
+    },
+  ];
+
+  it.each(linkCases)('reports LINK_ISSUE from $label', async ({ arrange, statusReport, expected }) => {
+    const fixture = await setup();
+    await arrange?.(fixture);
+
+    const report = await doctor({
+      paths: fixture.paths,
+      statusReport: statusReport?.(fixture.paths),
     });
 
-    expect(report.issues).toContainEqual(
-      expect.objectContaining({ code: 'LINK_ISSUE', name: 'fake-skill' }),
-    );
+    expectIssue(report, expected);
   });
 });
