@@ -159,9 +159,7 @@ describe('createPackageVersion', () => {
     await expect(create(paths, 'Frontend', '1.1.0', { skills: { pdf: '1.0.0' } })).resolves.toMatchObject({
       skills: { pdf: '1.0.0' },
     });
-    await expect(create(paths, 'Frontend', '1.1.0', { skills: { pdf: '1.0.0' } })).rejects.toMatchObject({
-      code: 'PACKAGE_EXISTS',
-    });
+    await expect(create(paths, 'Frontend', '1.1.0', { skills: { pdf: '1.0.0' } })).rejects.toMatchObject({ code: 'PACKAGE_EXISTS' });
   });
 
   it('rejects cycles and transitive skill conflicts without writing', async () => {
@@ -193,12 +191,8 @@ describe('setPackageTag', () => {
     await setPackageTag(paths, 'frontend', '1.1.0', 'latest');
     expect(await tagOf(paths, 'latest')).toBe('1.1.0');
 
-    await expect(setPackageTag(paths, 'frontend', '9.9.9', 'latest')).rejects.toMatchObject({
-      code: 'VERSION_NOT_FOUND',
-    });
-    await expect(setPackageTag(paths, 'missing', '1.0.0', 'latest')).rejects.toMatchObject({
-      code: 'PACKAGE_NOT_FOUND',
-    });
+    await expect(setPackageTag(paths, 'frontend', '9.9.9', 'latest')).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
+    await expect(setPackageTag(paths, 'missing', '1.0.0', 'latest')).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
 
     await writePackageFile(
       paths,
@@ -207,23 +201,11 @@ describe('setPackageTag', () => {
         b: { versions: { '1.0.0': { packages: { a: '1.0.0' } } } },
       }),
     );
-    await expect(setPackageTag(paths, 'a', '1.0.0', 'latest')).rejects.toMatchObject({
-      code: 'PACKAGE_CYCLE',
-    });
+    await expect(setPackageTag(paths, 'a', '1.0.0', 'latest')).rejects.toMatchObject({ code: 'PACKAGE_CYCLE' });
   });
 });
 
 describe('removePackageVersion', () => {
-  it('rejects removing a missing version', async () => {
-    const paths = await setup();
-    await seedSkills(paths, { pdf: ['1.0.0'] });
-    await create(paths, 'frontend', '1.0.0', { skills: { pdf: '1.0.0' } });
-
-    await expect(removePackageVersion(paths, 'frontend', '9.9.9')).rejects.toMatchObject({
-      code: 'VERSION_NOT_FOUND',
-    });
-  });
-
   interface InUseCase {
     label: string;
     name: string;
@@ -291,7 +273,11 @@ describe('removePackageVersion', () => {
     expect(file.packages.frontend?.tags?.stable).toBeUndefined();
     expect(file.packages.frontend?.tags?.latest).toBe('1.1.0');
 
+    await expect(removePackageVersion(paths, 'frontend', '9.9.9')).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
+
     await removePackageVersion(paths, 'frontend', '1.1.0');
     expect((await readPackageFile(paths)).packages.frontend).toBeUndefined();
+
+    await expect(removePackageVersion(paths, 'frontend', '1.0.0')).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
   });
 });

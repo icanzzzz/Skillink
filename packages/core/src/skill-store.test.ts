@@ -130,10 +130,14 @@ describe('removeSkillVersion', () => {
     expect(file.skills.demo?.versions['1.0.0']).toBeUndefined();
     expect(file.skills.demo?.versions['1.1.0']).toBeDefined();
 
+    await expect(removeSkillVersion(paths, 'demo', '9.9.9')).rejects.toMatchObject({ code: 'VERSION_NOT_FOUND' });
+
     await seedVersionDir(paths, '1.1.0');
     await removeSkillVersion(paths, 'demo', '1.1.0');
     expect((await readSkillFile(paths)).skills.demo).toBeUndefined();
     expect(await pathExists(path.join(paths.libraryDir, 'demo'))).toBe(false);
+
+    await expect(removeSkillVersion(paths, 'demo', '1.0.0')).rejects.toMatchObject({ code: 'PACKAGE_NOT_FOUND' });
   });
 
   interface InUseCase {
@@ -176,14 +180,5 @@ describe('removeSkillVersion', () => {
     await expect(removeSkillVersion(paths, 'demo', '1.0.0')).resolves.toBeUndefined();
     expect((await readSkillFile(paths)).skills.demo).toBeUndefined();
     expect(await pathExists(paths.packageFile)).toBe(true);
-  });
-
-  it('rejects removing a missing version', async () => {
-    const paths = await setup();
-    await upsertDemo(paths);
-
-    await expect(removeSkillVersion(paths, 'demo', '9.9.9')).rejects.toMatchObject({
-      code: 'VERSION_NOT_FOUND',
-    });
   });
 });

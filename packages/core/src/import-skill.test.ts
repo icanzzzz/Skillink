@@ -56,9 +56,7 @@ describe('importSkill', () => {
     const source = await makeSource(false);
     const { home, paths } = await setupHome();
 
-    await expect(importSkill(opts(source, home))).rejects.toMatchObject({
-      code: 'SKILL_MD_REQUIRED',
-    });
+    await expect(importSkill(opts(source, home))).rejects.toMatchObject({ code: 'SKILL_MD_REQUIRED' });
     expect(await pathExists(paths.skillFile)).toBe(false);
     expect(await pathExists(getSkillDir(paths, 'demo', '1.0.0'))).toBe(false);
   });
@@ -67,12 +65,9 @@ describe('importSkill', () => {
     const source = await makeSource();
     const { home, paths } = await setupHome();
 
-    await expect(
-      importSkill({ ...opts(source, home), limits: { maxFiles: 2 } }),
-    ).rejects.toMatchObject({
-      code: 'IMPORT_LIMIT_EXCEEDED',
-      details: expect.objectContaining({ maxFiles: 2 }),
-    });
+    await expect(importSkill({ ...opts(source, home), limits: { maxFiles: 2 } })).rejects.toMatchObject(
+      { code: 'IMPORT_LIMIT_EXCEEDED', details: expect.objectContaining({ maxFiles: 2 }) },
+    );
     expect(await pathExists(paths.skillFile)).toBe(false);
     expect(await pathExists(getSkillDir(paths, 'demo', '1.0.0'))).toBe(false);
   });
@@ -82,9 +77,7 @@ describe('importSkill', () => {
     const { home } = await setupHome();
 
     await importSkill({ ...opts(source, home), name: 'Demo' });
-    await expect(importSkill(opts(source, home))).rejects.toMatchObject({
-      code: 'PACKAGE_EXISTS',
-    });
+    await expect(importSkill(opts(source, home))).rejects.toMatchObject({ code: 'PACKAGE_EXISTS' });
   });
 
   it('copies the whole folder, records integrity, and touches no package/route state', async () => {
@@ -159,9 +152,7 @@ describe('importSkill', () => {
       'utf8',
     );
 
-    await expect(importSkill(opts(source, home))).rejects.toMatchObject({
-      code: 'SKILL_INTEGRITY_MISMATCH',
-    });
+    await expect(importSkill(opts(source, home))).rejects.toMatchObject({ code: 'SKILL_INTEGRITY_MISMATCH' });
   });
 
   it('preserves directory modes so imported content matches its integrity', async () => {
@@ -278,6 +269,26 @@ describe('importSkill', () => {
       assert(await importSkill({ sourceDir: source, home, ...input }));
     },
   );
+
+  it('expands environment variables in the source path', async () => {
+    const source = await makeSource();
+    const { home, paths } = await setupHome();
+    const previous = process.env.SKILLINK_IMPORT_TEST;
+    process.env.SKILLINK_IMPORT_TEST = source;
+    try {
+      const result = await importSkill({
+        sourceDir: '%SKILLINK_IMPORT_TEST%',
+        name: 'demo',
+        version: '1.0.0',
+        home,
+      });
+
+      expect(result.path).toBe(getSkillDir(paths, 'demo', '1.0.0'));
+    } finally {
+      if (previous === undefined) delete process.env.SKILLINK_IMPORT_TEST;
+      else process.env.SKILLINK_IMPORT_TEST = previous;
+    }
+  });
 
   it('rejects directory links inside the source folder with their path', async () => {
     const source = await makeSource();

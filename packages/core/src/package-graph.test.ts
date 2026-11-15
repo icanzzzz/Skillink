@@ -268,4 +268,18 @@ describe('collectPackageSkillRefs', () => {
       collectPackageSkillRefs(file, [{ name: 'frontend', version: '1.0.0' }]),
     ).toEqual(new Set(['pdf@1.0.0', 'review@1.0.0']));
   });
+
+  it('rejects cycles while collecting skill refs', () => {
+    const file = packages({
+      a: { '1.0.0': { packages: { b: '1.0.0' } } },
+      b: { '1.0.0': { packages: { a: '1.0.0' } } },
+    });
+
+    expect(() => collectPackageSkillRefs(file, [{ name: 'a', version: '1.0.0' }])).toThrow(
+      codeOf('PACKAGE_CYCLE'),
+    );
+    expect(() => collectPackageSkillRefs(file, [{ name: 'a', version: '1.0.0' }])).toThrow(
+      /a@1\.0\.0 -> b@1\.0\.0 -> a@1\.0\.0/,
+    );
+  });
 });
