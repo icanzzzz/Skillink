@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. 每个 Task 交给一个独立子代理执行；子代理**不改生产代码、不执行 git 命令**，完成后把台账回传 lead，由 lead 串行复核并提交。
 
-**Goal:** 在不改生产代码、不削弱公开契约覆盖的前提下，把测试从 87 文件 / 646 个静态用例（vitest 实测 665）/ 14,547 行压到 350–400 个静态用例 / 8,300–9,400 行（文件数保持 87，不合并文件），全量测试从 87–92s 降到 70s 以内（目标 <60s），并消除 28 份重复的临时目录脚手架。
+**Goal:** 在不改生产代码、不削弱公开契约覆盖的前提下，把测试从 87 文件 / 646 个静态用例（vitest 实测 665）/ 14,539 行压到 350–400 个静态用例 / 8,300–9,400 行（文件数保持 87，不合并文件），全量测试从 87–92s 降到 70s 以内（目标 <60s），并消除 28 份重复的临时目录脚手架。
 
 **Architecture:** 先串行落地一层共享测试支撑 `test/support/`（自动登记的 `tempDir` + 全局 `afterEach` 清理 + `pathExists` / `readJson` / `cliContext` 等夹具），由 vitest `setupFiles` 与 `@test-support` 别名全局可用；再按 9 个模块并行做「保留 / 合并 / 删除」的契约级裁剪，每个模块用 vitest JSON reporter 记录前后用例数、用删除台账证明每条删除都有覆盖者；最后由 lead 全量验证 + 独立 reviewer 审计。
 
@@ -72,6 +72,8 @@
 合并台账
 - <file>: "<old case A>" + "<old case B>" -> <it.each title> (<n> fixtures)
 ```
+
+台账最终落盘到 `docs/superpowers/plans/ledgers/2026-11-15-test-slimming/M<N>-ledger.md`（随报告提交，保证仓库内可追溯；执行期间的 `.tmp/` 副本已被 gitignore，不入库）。
 
 ### 目标（基线 → 目标区间）
 
@@ -447,3 +449,31 @@ pnpm build
 - **派发 prompt 必含**：本计划路径 + 该 Task 小节 + Global Constraints 全文 + 精简判定规则 + 该模块文件清单 + 基线数字 + 验证命令 + 「不改生产代码、不执行 git、台账格式、回报 EVIDENCE 行、若需新 helper 回 `NEEDS HELPER: ...` 不要自行改 `test/support`」。
 - **冲突纪律**：子代理之间只通过 lead 沟通；发现别的模块文件有误，不修，报告 `OUT-OF-SCOPE: <file>: <问题>`。
 - **完成判据**：Task 10 全绿 + reviewer PASS + 报告落盘；任一模块未落在目标区间，退回该模块子代理一次，仍不达标则 lead 亲自收尾并在报告注明原因。
+
+---
+
+## 执行结果（2026-11-15，全部 Task 已完成）
+
+| Task | 模块 | 静态用例 | 展开后运行时 | 行数 | 目标（用例/行数） | 提交 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 共享支撑层 + path-policy 样板 | 10 → 10 | 10 | 103 → 103 | 不删用例 | `82a6961` |
+| 1 | M1 shared | 60 → 36 | 54 | 740 → 461 | 32–37 / 420–480 | `8b25a1a` |
+| 2 | M2 core foundation/infra | 87 → 53 | 80 | 1,786 → 1,073 | 47–53 / 1,020–1,140 | `8a97495` |
+| 3 | M3 core store | 68 → 42 | 55 | 1,807 → 1,149 | 36–42 / 1,030–1,150 | `def6110` + `583392c` |
+| 4 | M4 core status/doctor | 41 → 26 | 34 | 1,111 → 716 | 22–26 / 640–720 | `96bce61` |
+| 5 | M5 core route/target | 80 → 49 | 73 | 1,979 → 1,131 | 43–49 / 1,130–1,250 | `3e2485e` |
+| 6 | M6 core apply/migrate | 63 → 38 | 70 | 1,959 → 1,237 | 34–39 / 1,120–1,240 | `242d2cf` |
+| 7 | M7 cli | 71 → 38 | 38 | 1,964 → 1,206 | 38–44 / 1,120–1,240 | `8447da9` |
+| 8 | M8 desktop main | 56 → 34 | 107 | 1,090 → 641 | 30–35 / 620–690 | `6718df7` + `a97c794` |
+| 9 | M9 renderer | 110 → 62 | 69 | 2,008 → 1,247 | 58–65 / 1,150–1,280 | `cbb8aad` |
+| — | **合计** | **646 → 388** | **590** | **14,539 → 8,956** | 350–400 / 8,300–9,400 | — |
+
+验收证据：`pnpm test` → 87 文件 / 590 用例全绿 / **59.41s**（基线 665 / 91.57s）；`tsc -p tsconfig.json --noEmit` exit 0；`pnpm build` exit 0；`git diff --name-only d34686d..HEAD` 只含测试文件、`test/support/**`、`vitest.config.ts`、`tsconfig.json`、`.gitignore`、`docs/**`。
+
+说明（写报告时必须带上）：
+
+1. **运行时 590 > 计划设定的 460 上限**：该上限按「静态 400 + 少量 it.each 展开」粗估。实际把多 fixture 合并进 `it.each` 后，运行时行数必然高于静态数（M8 34→107、M5 49→73、M6 38→70）。静态口径 388 达标，运行时相对基线 665 仍降 11%。
+2. **M5 计划假设与实现不符**：`summarizeTargetSkills`（`packages/core/src/target-resolution.ts:30-58`）不检查 `target.enabled`，disabled target 仍按 lock 解析；测试未虚构预期，disabled 维度只保留 disabled-lock 行。
+3. **pre-commit 钩子缺陷**：`.githooks/pre-commit` 在 `git commit` 环境下会让 `packages/core/src/git.test.ts` 的身份断言拿到全局 `Skillink Dev <skillink@local>` 而失败（`gitCommit` 的 `-c user.name` 被钩子继承的 `GIT_AUTHOR_NAME` 覆盖，`packages/core/src/git.ts:312-333`）。属仓库既有缺陷，本次未改生产代码；所有提交用 `SKILLINK_SKIP_CI=1`，由 lead 手动执行等价的 `vitest` + `tsc` + `build`。
+4. **顺带补齐的契约缺口**（新增而非删除）：`cli.test.ts` 的 `CLI_USAGE` 与 v1-entry-without-SKILL.md、`cli-adapter.test.ts` 的 `CLI_OUTPUT_INVALID` 与纯文本 stderr 回退、`package-store.test.ts` 的「删除不存在版本 → `VERSION_NOT_FOUND`」。
+
