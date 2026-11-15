@@ -1,22 +1,8 @@
-import {
-  mkdir,
-  mkdtemp,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
-import os from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { tempDir } from '@test-support';
 import { scanSkillPackages } from './skill-scan.js';
-
-const tempDirs: string[] = [];
-
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
 
 async function makePackage(
   root: string,
@@ -33,14 +19,8 @@ async function makePackage(
   return packageDir;
 }
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
-
 describe('scanSkillPackages', () => {
-  it('finds packages recursively and ignores folders without SKILL.md', async () => {
+  it('finds packages recursively, falls back to frontmatter, and skips non-skills', async () => {
     const root = await tempDir('skillink-scan-');
     const alpha = await makePackage(
       root,
@@ -49,6 +29,11 @@ describe('scanSkillPackages', () => {
     );
     const beta = await makePackage(root, 'beta');
     const gamma = await makePackage(root, 'nested/gamma');
+    const fromFrontmatter = await makePackage(
+      root,
+      '@1.2.0',
+      '---\nname: from-frontmatter\ndescription: From frontmatter\n---\n',
+    );
     await mkdir(path.join(root, 'plain'));
     await writeFile(path.join(root, 'plain', 'notes.txt'), 'not a skill');
 
@@ -57,23 +42,31 @@ describe('scanSkillPackages', () => {
     expect(report.rootDir).toBe(path.resolve(root));
     expect(report.packages).toEqual([
       {
+        sourceDir: fromFrontmatter,
+        name: 'from-frontmatter',
+        version: '1.2.0',
+        description: 'From frontmatter',
+        directoryLinks: [],
+      },
+      {
         sourceDir: alpha,
         name: 'alpha',
         version: '1.0.0',
         description: 'Alpha tools',
         directoryLinks: [],
       },
-      {
-        sourceDir: beta,
-        name: 'beta',
-        directoryLinks: [],
-      },
-      {
-        sourceDir: gamma,
-        name: 'gamma',
-        directoryLinks: [],
-      },
+      { sourceDir: beta, name: 'beta', directoryLinks: [] },
+      { sourceDir: gamma, name: 'gamma', directoryLinks: [] },
     ]);
+
+    const empty = await tempDir('skillink-scan-empty-');
+    await mkdir(path.join(empty, 'nested'));
+    await writeFile(path.join(empty, 'nested', 'notes.txt'), 'plain');
+
+    await expect(scanSkillPackages(empty)).resolves.toEqual({
+      rootDir: path.resolve(empty),
+      packages: [],
+    });
   });
 
   it('stops at the first SKILL.md boundary so nested skills stay package content', async () => {
@@ -87,27 +80,6 @@ describe('scanSkillPackages', () => {
       {
         sourceDir: outer,
         name: 'outer',
-        directoryLinks: [],
-      },
-    ]);
-  });
-
-  it('falls back to SKILL.md frontmatter when the folder has no skill name', async () => {
-    const root = await tempDir('skillink-scan-');
-    const source = await makePackage(
-      root,
-      '@1.2.0',
-      '---\nname: from-frontmatter\ndescription: From frontmatter\n---\n',
-    );
-
-    const report = await scanSkillPackages(root);
-
-    expect(report.packages).toEqual([
-      {
-        sourceDir: source,
-        name: 'from-frontmatter',
-        version: '1.2.0',
-        description: 'From frontmatter',
         directoryLinks: [],
       },
     ]);
@@ -133,17 +105,6 @@ describe('scanSkillPackages', () => {
     expect(report.packages[0]).toMatchObject({
       sourceDir: source,
       directoryLinks: [path.resolve(link)],
-    });
-  });
-
-  it('returns an empty package list when no SKILL.md exists', async () => {
-    const root = await tempDir('skillink-scan-');
-    await mkdir(path.join(root, 'nested'));
-    await writeFile(path.join(root, 'nested', 'notes.txt'), 'plain');
-
-    await expect(scanSkillPackages(root)).resolves.toEqual({
-      rootDir: path.resolve(root),
-      packages: [],
     });
   });
 

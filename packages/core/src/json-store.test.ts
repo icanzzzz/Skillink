@@ -1,8 +1,8 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { tempDir } from '@test-support';
 import { readJsonFile, writeJsonAtomic } from './json-store.js';
 
 const TestSchema = z.object({
@@ -10,32 +10,11 @@ const TestSchema = z.object({
   value: z.string(),
 });
 
-const tempDirs: string[] = [];
-
-async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'skillink-json-'));
-  tempDirs.push(dir);
-  return dir;
-}
-
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
+const fallback = { schemaVersion: 1 as const, value: 'fallback' };
 
 describe('atomic JSON store', () => {
-  it('writes valid JSON and creates parent directories', async () => {
-    const dir = await tempDir();
-    const file = path.join(dir, 'nested', 'data.json');
-
-    await writeJsonAtomic(file, { schemaVersion: 1, value: 'hello' }, TestSchema);
-
-    const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown;
-    expect(parsed).toEqual({ schemaVersion: 1, value: 'hello' });
-  });
-
-  it('writes keys in a stable order', async () => {
-    const dir = await tempDir();
-    const file = path.join(dir, 'data.json');
+  it('writes stable JSON atomically and creates parent directories', async () => {
+    const file = path.join(await tempDir(), 'nested', 'data.json');
 
     await writeJsonAtomic(file, { value: 'hello', schemaVersion: 1 }, TestSchema);
 
@@ -44,37 +23,30 @@ describe('atomic JSON store', () => {
     );
   });
 
-  it('rejects invalid values before writing', async () => {
+  it('reads an existing file and falls back when the file does not exist', async () => {
     const dir = await tempDir();
     const file = path.join(dir, 'data.json');
+    await writeJsonAtomic(file, { schemaVersion: 1, value: 'hello' }, TestSchema);
+
+    await expect(readJsonFile(file, TestSchema, fallback)).resolves.toEqual({
+      schemaVersion: 1,
+      value: 'hello',
+    });
+    await expect(
+      readJsonFile(path.join(dir, 'missing.json'), TestSchema, fallback),
+    ).resolves.toEqual({ schemaVersion: 1, value: 'fallback' });
+  });
+
+  it('rejects invalid values before writing', async () => {
+    const file = path.join(await tempDir(), 'data.json');
 
     await expect(
       writeJsonAtomic(file, { schemaVersion: 1, value: 42 }, TestSchema as never),
     ).rejects.toThrow();
   });
 
-  it('returns the fallback when the file does not exist', async () => {
-    const dir = await tempDir();
-    const file = path.join(dir, 'missing.json');
-
-    await expect(
-      readJsonFile(file, TestSchema, { schemaVersion: 1, value: 'fallback' }),
-    ).resolves.toEqual({ schemaVersion: 1, value: 'fallback' });
-  });
-
-  it('reads an existing valid file', async () => {
-    const dir = await tempDir();
-    const file = path.join(dir, 'data.json');
-    await writeJsonAtomic(file, { schemaVersion: 1, value: 'hello' }, TestSchema);
-
-    await expect(
-      readJsonFile(file, TestSchema, { schemaVersion: 1, value: 'fallback' }),
-    ).resolves.toEqual({ schemaVersion: 1, value: 'hello' });
-  });
-
   it('wraps schema-invalid JSON in an IO_ERROR', async () => {
-    const dir = await tempDir();
-    const file = path.join(dir, 'data.json');
+    const file = path.join(await tempDir(), 'data.json');
     await writeFile(file, JSON.stringify({ n: 'x' }), 'utf8');
 
     await expect(

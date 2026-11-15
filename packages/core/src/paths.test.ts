@@ -4,12 +4,9 @@ import { SkillinkError, getSkillinkPaths } from '@skillink/shared';
 import { resolveSkillinkPaths } from './paths.js';
 
 describe('resolveSkillinkPaths', () => {
-  it('prefers explicit paths over home', () => {
+  it('prefers explicit paths and falls back to an explicit home', () => {
     const paths = getSkillinkPaths('C:/explicit');
     expect(resolveSkillinkPaths({ paths, home: 'C:/ignored' })).toBe(paths);
-  });
-
-  it('builds paths from an explicit home', () => {
     expect(resolveSkillinkPaths({ home: 'C:/planes/a' }).home).toBe(
       path.resolve('C:/planes/a'),
     );

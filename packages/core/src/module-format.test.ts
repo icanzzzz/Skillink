@@ -29,43 +29,34 @@ interface WorkspaceManifest {
   main?: string;
 }
 
-async function listSourceFiles(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
+async function listWorkspaceFiles(
+  dir: string,
+  pattern: RegExp,
+): Promise<string[]> {
   const files: string[] = [];
-  for (const entry of entries) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (SKIPPED_DIRECTORIES.has(entry.name)) {
       continue;
     }
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      files.push(...(await listSourceFiles(full)));
-    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      files.push(...(await listWorkspaceFiles(full, pattern)));
+    } else if (pattern.test(entry.name)) {
       files.push(full);
     }
   }
   return files;
 }
 
-async function listCommonJsFiles(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
-  const files: string[] = [];
-  for (const entry of entries) {
-    if (SKIPPED_DIRECTORIES.has(entry.name)) {
-      continue;
-    }
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await listCommonJsFiles(full)));
-    } else if (/\.(cjs|cts)$/.test(entry.name)) {
-      files.push(full);
-    }
-  }
-  return files;
+function listSourceFiles(dir: string): Promise<string[]> {
+  return listWorkspaceFiles(dir, /\.(ts|tsx)$/);
 }
 
-async function readManifest(
-  workspace: string,
-): Promise<WorkspaceManifest> {
+function listCommonJsFiles(dir: string): Promise<string[]> {
+  return listWorkspaceFiles(dir, /\.(cjs|cts)$/);
+}
+
+async function readManifest(workspace: string): Promise<WorkspaceManifest> {
   const raw = await readFile(
     path.join(repoRoot, workspace, 'package.json'),
     'utf8',
@@ -78,22 +69,23 @@ function relative(file: string): string {
 }
 
 describe('module format', () => {
-  it('declares every workspace as an ES module', async () => {
-    const offenders: string[] = [];
+  it('declares every workspace as an ESM package with a .js entry', async () => {
+    const manifests = new Map<string, WorkspaceManifest>();
     for (const workspace of WORKSPACES) {
-      const manifest = await readManifest(workspace);
-      if (manifest.type !== 'module') {
-        offenders.push(`${workspace} (type=${manifest.type ?? 'undefined'})`);
-      }
+      manifests.set(workspace, await readManifest(workspace));
     }
-    expect(offenders).toEqual([]);
-  });
 
-  it('points the desktop entry at an ESM .js file', async () => {
-    const manifest = await readManifest('apps/desktop');
-    expect(manifest.main).toBe('./out/main/index.js');
+    const offenders = WORKSPACES.filter(
+      (workspace) => manifests.get(workspace)!.type !== 'module',
+    ).map(
+      (workspace) =>
+        `${workspace} (type=${manifests.get(workspace)!.type ?? 'undefined'})`,
+    );
+    expect(offenders).toEqual([]);
+
+    expect(manifests.get('apps/desktop')!.main).toBe('./out/main/index.js');
     for (const workspace of WORKSPACES) {
-      const entry = (await readManifest(workspace)).main;
+      const entry = manifests.get(workspace)!.main;
       expect(entry).toBeDefined();
       expect(entry).not.toMatch(/\.(?:cjs|mjs)$/);
     }
@@ -117,19 +109,17 @@ describe('module format', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('keeps CommonJS out of the source tree', async () => {
-    const offenders: string[] = [];
+  it('keeps CommonJS confined to the preload entry', async () => {
+    const commonJs: string[] = [];
     for (const workspace of WORKSPACES) {
       for (const file of await listCommonJsFiles(
         path.join(repoRoot, workspace),
       )) {
-        offenders.push(relative(file));
+        commonJs.push(relative(file));
       }
     }
-    expect(offenders).toEqual([]);
-  });
+    expect(commonJs).toEqual([]);
 
-  it('routes the only CommonJS output through the preload entry', async () => {
     const main = await readFile(
       path.join(repoRoot, 'apps/desktop/src/main/index.ts'),
       'utf8',

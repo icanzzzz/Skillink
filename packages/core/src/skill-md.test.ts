@@ -26,18 +26,15 @@ metadata:
     });
   });
 
-  it('returns undefined when there is no frontmatter', () => {
-    expect(parseSkillFrontmatter('# Plain skill\n')).toBeUndefined();
+  it.each([
+    ['a document without frontmatter', '# Plain skill\n'],
+    ['malformed YAML frontmatter', '---\ndescription: [unterminated\n---\n'],
+  ])('returns undefined for %s', (_label, source) => {
+    expect(parseSkillFrontmatter(source)).toBeUndefined();
   });
 
-  it('ignores malformed frontmatter instead of blocking import', () => {
-    expect(
-      parseSkillFrontmatter('---\ndescription: [unterminated\n---\n'),
-    ).toBeUndefined();
-  });
-
-  it('does not end the frontmatter inside a YAML block scalar', () => {
-    const result = parseSkillFrontmatter(`---
+  it('handles YAML block scalars and drops non-scalar metadata', () => {
+    const block = parseSkillFrontmatter(`---
 description: |
   first line
   ---
@@ -47,12 +44,10 @@ metadata:
 ---
 `);
 
-    expect(result?.description).toBe('first line\n---\nsecond line\n');
-    expect(result?.metadata).toEqual({ author: 'Skillink' });
-  });
+    expect(block?.description).toBe('first line\n---\nsecond line\n');
+    expect(block?.metadata).toEqual({ author: 'Skillink' });
 
-  it('does not keep non-scalar metadata values', () => {
-    const result = parseSkillFrontmatter(`---
+    const nested = parseSkillFrontmatter(`---
 description: Demo
 metadata:
   tags:
@@ -63,6 +58,6 @@ metadata:
 ---
 `);
 
-    expect(result?.metadata).toEqual({ scalar: 'kept' });
+    expect(nested?.metadata).toEqual({ scalar: 'kept' });
   });
 });
