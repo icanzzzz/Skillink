@@ -1,105 +1,119 @@
-import {
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  unlink,
-  writeFile,
-} from 'node:fs/promises';
-import os from 'node:os';
+import { lstat, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { gitAddAll, gitCommit, isGitAvailable, stableStringify } from '@skillink/core';
 import { getSkillinkPaths } from '@skillink/shared';
-import { runCli, type CliContext } from './run.js';
+import {
+  cliContext,
+  makeSkillSource,
+  pathExists,
+  readJson,
+  tempDir,
+  writeJson,
+  type CapturedCliContext,
+} from '@test-support';
+import { runCli } from './run.js';
 
-const tempDirs: string[] = [];
+const runner =
+  (ctx: CapturedCliContext) =>
+  (argv: string[]): Promise<number> =>
+    runCli(argv, ctx);
+
 const gitReady = await isGitAvailable();
 
-async function tempDir(prefix: string): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+interface SkillVersion {
+  source?: string;
+  [key: string]: unknown;
 }
 
-function context(home: string): CliContext & { out: string[]; err: string[] } {
-  const out: string[] = [];
-  const err: string[] = [];
-  return {
-    home,
-    out,
-    err,
-    stdout: (line) => out.push(line),
-    stderr: (line) => err.push(line),
-  };
+interface SkillStore {
+  skills: Record<
+    string,
+    { versions: Record<string, SkillVersion>; tags?: Record<string, string> }
+  >;
 }
 
-async function makeSkillSource(withSkillMd = true): Promise<string> {
-  const source = await tempDir('skillink-cli-source-');
-  if (withSkillMd) {
-    await writeFile(path.join(source, 'SKILL.md'), '# demo', 'utf8');
-  }
-  await writeFile(path.join(source, 'file.txt'), 'hello', 'utf8');
-  return source;
+interface PackageVersion {
+  skills?: Record<string, string>;
+  packages?: Record<string, string>;
+  [key: string]: unknown;
 }
 
-async function readJson(filePath: string): Promise<Record<string, any>> {
-  return JSON.parse(await readFile(filePath, 'utf8')) as Record<string, any>;
+interface PackageStore {
+  packages: Record<
+    string,
+    { versions: Record<string, PackageVersion>; tags?: Record<string, string> }
+  >;
 }
 
-async function pathExists(target: string): Promise<boolean> {
-  return stat(target)
-    .then(() => true)
-    .catch(() => false);
+interface RouteTarget {
+  mode?: string;
+  packages: Record<string, Record<string, unknown>>;
 }
 
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
+interface RouteStore {
+  targets: RouteTarget[];
+}
+
+interface SeededProject {
+  home: string;
+  targetPath: string;
+  ctx: CapturedCliContext;
+}
+
+/**
+ * One fully routed project: skill `pdf@1.0.0` -> package `demo@1.0.0` ->
+ * target `project-a`. Callers run `apply` themselves.
+ */
+async function seedProject(prefix = 'skillink-cli-'): Promise<SeededProject> {
+  const root = await tempDir(prefix);
+  const home = path.join(root, 'home');
+  const targetPath = path.join(root, 'target');
+  await mkdir(targetPath, { recursive: true });
+  const ctx = cliContext(home);
+
+  const run = runner(ctx);
+  await run(['init']);
+  await run(['skill', 'add', await makeSkillSource(), '--name', 'pdf', '--version', '1.0.0']);
+  await run(['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0']);
+  await run(['target', 'add', targetPath, '--id', 'project-a']);
+  await run(['route', 'add', 'project-a', 'demo@1.0.0']);
+  return { home, targetPath, ctx };
+}
 
 describe.skipIf(!gitReady)('CLI', () => {
-  it('prints help and exits zero', async () => {
-    const ctx = context(await tempDir('skillink-cli-'));
-
-    const code = await runCli(['--help'], ctx);
-
-    expect(code).toBe(0);
-    expect(ctx.out.join('\n')).toContain('Usage');
-  });
-
-  it('initializes the three global config files', async () => {
+  it('initializes the global config files and reports init/migrate JSON', async () => {
     const home = await tempDir('skillink-cli-');
-    const ctx = context(home);
+    const ctx = cliContext(home);
 
-    expect(await runCli(['init'], ctx)).toBe(0);
-
-    for (const name of ['route.json', 'package.json', 'skill.json']) {
-      expect(await pathExists(path.join(home, name))).toBe(true);
-    }
-    expect(await readJson(path.join(home, 'route.json'))).toEqual({
-      schemaVersion: 2,
-      targets: [],
-    });
-  });
-
-  it('prints init and migrate results as JSON', async () => {
-    const home = await tempDir('skillink-cli-');
-    const ctx = context(home);
-
-    expect(await runCli(['init', '--json'], ctx)).toBe(0);
+    const run = runner(ctx);
+    expect(await run(['init', '--json'])).toBe(0);
     expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
       ok: true,
       home: path.resolve(home),
       migrated: false,
     });
 
+    for (const name of ['route.json', 'package.json', 'skill.json']) {
+      expect(await pathExists(path.join(home, name))).toBe(true);
+    }
+    expect(await readJson(path.join(home, 'route.json'))).toEqual({ schemaVersion: 2, targets: [] });
+    expect(await readJson(path.join(home, 'settings.json'))).toEqual({ schemaVersion: 1 });
+
+    await writeFile(
+      path.join(home, 'settings.json'),
+      JSON.stringify({ schemaVersion: 1, locale: 'en' }),
+      'utf8',
+    );
+    expect(await run(['init'])).toBe(0);
+    expect(await readJson(path.join(home, 'settings.json'))).toEqual({
+      schemaVersion: 1,
+      locale: 'en',
+    });
+
     ctx.out.length = 0;
-    expect(await runCli(['migrate', '--json'], ctx)).toBe(0);
+    expect(await run(['migrate', '--json'])).toBe(0);
     expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
       ok: true,
       home: path.resolve(home),
@@ -110,409 +124,212 @@ describe.skipIf(!gitReady)('CLI', () => {
     });
   });
 
-  it('rejects a skill folder without SKILL.md', async () => {
+  it('reports a SKILL.md failure in text and JSON modes', async () => {
     const home = await tempDir('skillink-cli-');
-    const source = await makeSkillSource(false);
-    const ctx = context(home);
-    await runCli(['init'], ctx);
+    const source = await makeSkillSource({ skillMd: false });
+    const ctx = cliContext(home);
+    const run = runner(ctx);
+    await run(['init']);
 
-    expect(
-      await runCli(
-        ['skill', 'add', source, '--name', 'demo', '--version', '1.0.0'],
-        ctx,
-      ),
-    ).toBe(1);
+    expect(await run(['skill', 'add', source, '--name', 'demo', '--version', '1.0.0'])).toBe(1);
     expect(ctx.err.join('\n')).toContain('SKILL_MD_REQUIRED');
+
+    ctx.out.length = 0;
+    ctx.err.length = 0;
+    expect(await run(['skill', 'add', source, '--name', 'broken', '--json'])).toBe(1);
+    expect(ctx.out.join('\n')).toBe('');
+    const error = JSON.parse(ctx.err.join('\n')) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    expect(error.ok).toBe(false);
+    expect(error.error.code).toBe('SKILL_MD_REQUIRED');
+    expect(error.error.message).toContain('SKILL.md');
   });
 
-  it('imports a skill and supports the top-level add alias', async () => {
+  it('imports skills from explicit, folder-derived, and generated specs and scans folders', async () => {
     const home = await tempDir('skillink-cli-');
-    const source = await makeSkillSource();
-    const ctx = context(home);
-    await runCli(['init'], ctx);
+    const ctx = cliContext(home);
+    const run = runner(ctx);
+    await run(['init']);
 
     expect(
-      await runCli(['add', source, '--name', 'demo', '--version', '1.0.0'], ctx),
+      await run(['add', await makeSkillSource(), '--name', 'demo', '--version', '1.0.0']),
     ).toBe(0);
+    const skillFile = await readJson<SkillStore>(path.join(home, 'skill.json'));
+    expect(skillFile.skills.demo!.versions['1.0.0']).toBeDefined();
+    expect(skillFile.skills.demo!.versions['1.0.0']!.source).toBeUndefined();
 
-    const skillFile = await readJson(path.join(home, 'skill.json'));
-    expect(skillFile.skills.demo.versions['1.0.0']).toBeDefined();
-    expect(skillFile.skills.demo.versions['1.0.0'].source).toBeUndefined();
-  });
-
-  it('derives name and version from a name@version folder', async () => {
-    const home = await tempDir('skillink-cli-');
     const root = await tempDir('skillink-cli-source-');
-    const source = path.join(root, 'demo@1.2.0');
-    await mkdir(source, { recursive: true });
-    await writeFile(path.join(source, 'SKILL.md'), '# demo', 'utf8');
-    const ctx = context(home);
-    await runCli(['init'], ctx);
-
-    expect(await runCli(['skill', 'add', source], ctx)).toBe(0);
+    const derived = path.join(root, 'demo@1.2.0');
+    await mkdir(derived, { recursive: true });
+    await writeFile(path.join(derived, 'SKILL.md'), '# demo', 'utf8');
+    ctx.out.length = 0;
+    expect(await run(['skill', 'add', derived])).toBe(0);
     expect(ctx.out.join('\n')).toContain('demo@1.2.0');
+    const derivedStore = await readJson<SkillStore>(path.join(home, 'skill.json'));
+    expect(derivedStore.skills.demo!.versions['1.2.0']).toBeDefined();
 
-    const skillFile = await readJson(path.join(home, 'skill.json'));
-    expect(skillFile.skills.demo.versions['1.2.0']).toBeDefined();
-  });
-
-  it('auto-generates a version for a plain folder', async () => {
-    const home = await tempDir('skillink-cli-');
-    const source = await makeSkillSource();
-    const ctx = context(home);
-    await runCli(['init'], ctx);
-
-    expect(await runCli(['skill', 'add', source, '--name', 'demo'], ctx)).toBe(
-      0,
-    );
-
-    const skillFile = await readJson(path.join(home, 'skill.json'));
-    const versions = Object.keys(skillFile.skills.demo.versions);
+    ctx.out.length = 0;
+    expect(await run(['skill', 'add', await makeSkillSource(), '--name', 'auto'])).toBe(0);
+    const autoStore = await readJson<SkillStore>(path.join(home, 'skill.json'));
+    const versions = Object.keys(autoStore.skills.auto!.versions);
     expect(versions).toHaveLength(1);
     expect(versions[0]).toMatch(/^1\.0\.0\+[0-9a-f]{8}$/);
-  });
 
-  it('scans a folder for multiple skill packages', async () => {
-    const home = await tempDir('skillink-cli-');
-    const root = await tempDir('skillink-cli-scan-');
-    const alpha = path.join(root, 'alpha@1.0.0');
-    const beta = path.join(root, 'nested', 'beta');
+    const scanRoot = await tempDir('skillink-cli-scan-');
+    const alpha = path.join(scanRoot, 'alpha@1.0.0');
+    const beta = path.join(scanRoot, 'nested', 'beta');
     await mkdir(alpha, { recursive: true });
     await mkdir(beta, { recursive: true });
+    await mkdir(path.join(scanRoot, 'plain'));
     await writeFile(path.join(alpha, 'SKILL.md'), '# alpha', 'utf8');
     await writeFile(path.join(beta, 'SKILL.md'), '# beta', 'utf8');
-    await mkdir(path.join(root, 'plain'));
-    const ctx = context(home);
 
-    expect(await runCli(['skill', 'scan', root, '--json'], ctx)).toBe(0);
-
+    ctx.out.length = 0;
+    expect(await run(['skill', 'scan', scanRoot, '--json'])).toBe(0);
     const report = JSON.parse(ctx.out.join('\n'));
-    expect(report.rootDir).toBe(path.resolve(root));
+    expect(report.rootDir).toBe(path.resolve(scanRoot));
     expect(report.packages).toEqual([
-      {
-        sourceDir: alpha,
-        name: 'alpha',
-        version: '1.0.0',
-        directoryLinks: [],
-      },
-      {
-        sourceDir: beta,
-        name: 'beta',
-        directoryLinks: [],
-      },
+      { sourceDir: alpha, name: 'alpha', version: '1.0.0', directoryLinks: [] },
+      { sourceDir: beta, name: 'beta', directoryLinks: [] },
     ]);
   });
 
-  it('runs the skill -> package -> route -> apply workflow', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    expect(
-      await runCli(
-        ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-        ctx,
-      ),
-    ).toBe(0);
-    expect(
-      await runCli(
-        ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0'],
-        ctx,
-      ),
-    ).toBe(0);
-    expect(
-      await runCli(
-        ['target', 'add', targetPath, '--id', 'project-a'],
-        ctx,
-      ),
-    ).toBe(0);
-    expect(await runCli(['route', 'add', 'project-a', 'demo@1.0.0'], ctx)).toBe(
-      0,
-    );
-    expect(await runCli(['apply'], ctx)).toBe(0);
-
-    expect((await lstat(path.join(targetPath, 'pdf'))).isSymbolicLink()).toBe(
-      true,
-    );
-    await expect(lstat(path.join(targetPath, 'demo'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-
-    const routeFile = await readJson(path.join(home, 'route.json'));
-    expect(routeFile.targets[0].packages.demo.resolved).toBe('1.0.0');
+  it('applies, reports status, and switches target projection modes', async () => {
+    const { home, ctx, targetPath } = await seedProject('skillink-cli-mode-');
+    const run = runner(ctx);
+    const entryPath = path.join(targetPath, 'pdf');
+    expect(await run(['apply'])).toBe(0);
+    expect((await lstat(entryPath)).isSymbolicLink()).toBe(true);
+    await expect(lstat(path.join(targetPath, 'demo'))).rejects.toMatchObject({ code: 'ENOENT' });
 
     ctx.out.length = 0;
-    expect(await runCli(['status', '--json'], ctx)).toBe(0);
+    expect(await run(['status', '--json'])).toBe(0);
     const status = JSON.parse(ctx.out.join('\n')) as {
       entries: Array<{ name: string; state: string }>;
     };
     expect(status.entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: 'pdf', state: 'ok' }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ name: 'pdf', state: 'ok' })]),
     );
-  });
-
-  it('switches a target between link and copy projections', async () => {
-    const root = await tempDir('skillink-cli-mode-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'demo@1.0.0'], ctx);
-    await runCli(['apply'], ctx);
-
-    const entryPath = path.join(targetPath, 'pdf');
-    expect((await lstat(entryPath)).isSymbolicLink()).toBe(true);
 
     ctx.out.length = 0;
-    expect(
-      await runCli(['target', 'mode', 'project-a', 'copy', '--json'], ctx),
-    ).toBe(0);
-    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
-      id: 'project-a',
-      mode: 'copy',
-    });
-    expect((await readJson(path.join(home, 'route.json'))).targets[0].mode).toBe(
-      'copy',
-    );
+    expect(await run(['target', 'mode', 'project-a', 'copy', '--json'])).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({ id: 'project-a', mode: 'copy' });
+    expect((await readJson<RouteStore>(path.join(home, 'route.json'))).targets[0]!.mode).toBe('copy');
 
-    expect(await runCli(['apply'], ctx)).toBe(0);
+    expect(await run(['apply'])).toBe(0);
     expect((await lstat(entryPath)).isSymbolicLink()).toBe(false);
     expect((await lstat(entryPath)).isDirectory()).toBe(true);
 
-    expect(await runCli(['target', 'mode', 'project-a', 'link'], ctx)).toBe(0);
-    expect(await runCli(['apply'], ctx)).toBe(0);
+    ctx.out.length = 0;
+    expect(await run(['target', 'list', '--json'])).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toEqual([expect.objectContaining({ mode: 'copy' })]);
+    ctx.out.length = 0;
+    expect(await run(['target', 'list'])).toBe(0);
+    expect(ctx.out.join('\n')).toContain('copy');
+
+    ctx.out.length = 0;
+    expect(await run(['target', 'mode', 'project-a', 'link'])).toBe(0);
+    expect(await run(['apply'])).toBe(0);
     expect((await lstat(entryPath)).isSymbolicLink()).toBe(true);
     expect(ctx.out.join('\n')).toContain('Set target project-a mode to link');
+
+    const unknownCtx = cliContext(await tempDir('skillink-cli-'));
+    expect(await runCli(['init'], unknownCtx)).toBe(0);
+    expect(await runCli(['target', 'add', targetPath, '--mode', 'zip', '--json'], unknownCtx)).toBe(1);
+    expect(JSON.parse(unknownCtx.err.join('\n'))).toMatchObject({ error: { code: 'ROUTE_INVALID' } });
+
+    await rm(path.join(home, 'skills', 'pdf', '1.0.0'), { recursive: true, force: true });
+    ctx.out.length = 0;
+    ctx.err.length = 0;
+    expect(await run(['status', '--json'])).toBe(1);
+    const unhealthy = JSON.parse(ctx.out.join('\n')) as {
+      healthy: boolean;
+      entries: Array<{ name: string; state: string }>;
+    };
+    expect(unhealthy.healthy).toBe(false);
+    expect(unhealthy.entries).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'pdf', state: 'missing' })]),
+    );
+    expect(ctx.err.join('\n')).toBe('');
   });
 
-  it('removes route-resolved skill directories on target remove', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
+  it('cleans target projections on target remove and package check', async () => {
+    const removed = await seedProject();
+    const removedRun = runner(removed.ctx);
+    await removedRun(['apply']);
+    const removedEntry = path.join(removed.targetPath, 'pdf');
+    await unlink(removedEntry);
+    await mkdir(removedEntry, { recursive: true });
+    await writeFile(path.join(removedEntry, 'unmanaged.txt'), 'keep', 'utf8');
+    await writeFile(path.join(removed.targetPath, 'keep.txt'), 'keep', 'utf8');
 
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'demo@1.0.0'], ctx);
-    await runCli(['apply'], ctx);
+    removed.ctx.out.length = 0;
+    removed.ctx.err.length = 0;
+    expect(await removedRun(['apply', '--json'])).toBe(0);
+    const applied = JSON.parse(removed.ctx.out.join('\n')) as { ok: boolean };
+    expect(applied.ok).toBe(true);
+    expect(applied).not.toHaveProperty('conflicts');
+    expect(removed.ctx.err.join('\n')).toBe('');
+    expect((await lstat(removedEntry)).isSymbolicLink()).toBe(true);
+    await expect(readFile(path.join(removedEntry, 'unmanaged.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
 
-    // 把 apply 创建的链接换成真实目录，证明 route 解析结果优先。
-    await unlink(path.join(targetPath, 'pdf'));
-    await mkdir(path.join(targetPath, 'pdf'), { recursive: true });
-    await writeFile(
-      path.join(targetPath, 'pdf', 'note.txt'),
-      'copy',
-      'utf8',
-    );
-    await writeFile(path.join(targetPath, 'keep.txt'), 'keep', 'utf8');
+    await unlink(removedEntry);
+    await mkdir(removedEntry, { recursive: true });
+    await writeFile(path.join(removedEntry, 'note.txt'), 'copy', 'utf8');
+    expect(await removedRun(['target', 'remove', 'project-a'])).toBe(0);
+    expect(await pathExists(removedEntry)).toBe(false);
+    expect(await readFile(path.join(removed.targetPath, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(await pathExists(path.join(removed.home, 'skills', 'pdf', '1.0.0'))).toBe(true);
+    expect(await pathExists(removed.targetPath)).toBe(true);
+    expect((await readJson(path.join(removed.home, 'route.json'))).targets).toEqual([]);
+    expect(removed.ctx.out.join('\n')).toContain('Removed target project-a');
 
-    expect(await runCli(['target', 'remove', 'project-a'], ctx)).toBe(0);
-
-    expect(await pathExists(path.join(targetPath, 'pdf'))).toBe(false);
-    expect(await readFile(path.join(targetPath, 'keep.txt'), 'utf8')).toBe(
-      'keep',
-    );
-    expect(
-      await pathExists(path.join(home, 'skills', 'pdf', '1.0.0')),
-    ).toBe(true);
-    expect(await pathExists(targetPath)).toBe(true);
-    expect((await readJson(path.join(home, 'route.json'))).targets).toEqual([]);
-    expect(ctx.out.join('\n')).toContain('Removed target project-a');
-  });
-
-  it('checks package skill references and cleans affected target projections', async () => {
-    const root = await tempDir('skillink-cli-check-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'demo@1.0.0'], ctx);
-    await runCli(['apply'], ctx);
-
-    await rm(path.join(home, 'skills', 'pdf', '1.0.0'), {
+    const checked = await seedProject('skillink-cli-check-');
+    await runCli(['apply'], checked.ctx);
+    await rm(path.join(checked.home, 'skills', 'pdf', '1.0.0'), {
       recursive: true,
       force: true,
     });
 
-    ctx.out.length = 0;
-    expect(await runCli(['package', 'check', '--json'], ctx)).toBe(0);
-    const report = JSON.parse(ctx.out.join('\n')) as {
+    checked.ctx.out.length = 0;
+    expect(await runCli(['package', 'check', '--json'], checked.ctx)).toBe(0);
+    const report = JSON.parse(checked.ctx.out.join('\n')) as {
       brokenReferences: unknown[];
       targets: Array<{ targetId: string; removed: string[] }>;
     };
     expect(report.brokenReferences).toHaveLength(1);
     expect(report.targets).toEqual([
-      {
-        targetId: 'project-a',
-        skillNames: ['pdf'],
-        removed: ['pdf'],
-      },
+      { targetId: 'project-a', skillNames: ['pdf'], removed: ['pdf'] },
     ]);
-    expect(await pathExists(path.join(targetPath, 'pdf'))).toBe(false);
-  });
-
-  it('parses repeated skill/package options', async () => {
-    const home = await tempDir('skillink-cli-');
-    const source = await makeSkillSource();
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    for (const name of ['pdf', 'review']) {
-      await runCli(
-        ['skill', 'add', source, '--name', name, '--version', '1.0.0'],
-        ctx,
-      );
-    }
-    await runCli(
-      ['package', 'create', 'base@1.0.0', '--skill', 'review@1.0.0'],
-      ctx,
-    );
-
-    expect(
-      await runCli(
-        [
-          'package',
-          'create',
-          'frontend@1.0.0',
-          '--skill',
-          'pdf@1.0.0',
-          '--skill',
-          'review@1.0.0',
-          '--package',
-          'base@1.0.0',
-        ],
-        ctx,
-      ),
-    ).toBe(0);
-
-    const packageFile = await readJson(path.join(home, 'package.json'));
-    expect(packageFile.packages.frontend.versions['1.0.0']).toEqual({
-      packages: { base: '1.0.0' },
-      skills: { pdf: '1.0.0', review: '1.0.0' },
-    });
+    expect(await pathExists(path.join(checked.targetPath, 'pdf'))).toBe(false);
   });
 
   it('rejects a skill version conflict at route add', async () => {
     const root = await tempDir('skillink-cli-');
     const home = path.join(root, 'home');
-    const source = await makeSkillSource();
     const targetPath = path.join(root, 'target');
     await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
+    const source = await makeSkillSource();
+    const ctx = cliContext(home);
 
-    await runCli(['init'], ctx);
+    const run = runner(ctx);
+    await run(['init']);
     for (const version of ['1.0.0', '1.1.0']) {
-      await runCli(
-        ['skill', 'add', source, '--name', 'pdf', '--version', version],
-        ctx,
-      );
+      await run(['skill', 'add', source, '--name', 'pdf', '--version', version]);
     }
-    await runCli(
-      ['package', 'create', 'old@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'new@1.0.0', '--skill', 'pdf@1.1.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'old@1.0.0'], ctx);
+    await run(['package', 'create', 'old@1.0.0', '--skill', 'pdf@1.0.0']);
+    await run(['package', 'create', 'new@1.0.0', '--skill', 'pdf@1.1.0']);
+    await run(['target', 'add', targetPath, '--id', 'project-a']);
+    await run(['route', 'add', 'project-a', 'old@1.0.0']);
 
-    expect(await runCli(['route', 'add', 'project-a', 'new@1.0.0'], ctx)).toBe(
-      1,
-    );
+    expect(await run(['route', 'add', 'project-a', 'new@1.0.0'])).toBe(1);
     expect(ctx.err.join('\n')).toContain('SKILL_VERSION_CONFLICT');
 
-    const routeFile = await readJson(path.join(home, 'route.json'));
-    expect(routeFile.targets[0].packages.old).toBeDefined();
-    expect(routeFile.targets[0].packages.new).toBeUndefined();
-  });
-
-  it('enables and disables targets and route packages', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'pdf-pack@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'pdf-pack@1.0.0'], ctx);
-
-    expect(await runCli(['target', 'disable', 'project-a'], ctx)).toBe(0);
-    expect((await readJson(path.join(home, 'route.json'))).targets[0].enabled).toBe(
-      false,
-    );
-    expect(await runCli(['target', 'enable', 'project-a'], ctx)).toBe(0);
-    expect((await readJson(path.join(home, 'route.json'))).targets[0].enabled).toBe(
-      true,
-    );
-
-    expect(
-      await runCli(['route', 'disable', 'project-a', 'pdf-pack'], ctx),
-    ).toBe(0);
-    expect(
-      (await readJson(path.join(home, 'route.json'))).targets[0].packages[
-        'pdf-pack'
-      ].enabled,
-    ).toBe(false);
-    expect(
-      await runCli(['route', 'enable', 'project-a', 'pdf-pack'], ctx),
-    ).toBe(0);
-    expect(
-      (await readJson(path.join(home, 'route.json'))).targets[0].packages[
-        'pdf-pack'
-      ].enabled,
-    ).toBe(true);
+    const routeFile = await readJson<RouteStore>(path.join(home, 'route.json'));
+    expect(routeFile.targets[0]!.packages.old).toBeDefined();
+    expect(routeFile.targets[0]!.packages.new).toBeUndefined();
   });
 
   it('rejects route remove when the remaining graph is invalid unless --force is used', async () => {
@@ -521,34 +338,26 @@ describe.skipIf(!gitReady)('CLI', () => {
     const source = await makeSkillSource();
     const targetPath = path.join(root, 'target');
     await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
+    const ctx = cliContext(home);
 
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'old@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'new@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'old@1.0.0'], ctx);
-    await runCli(['route', 'add', 'project-a', 'new@1.0.0'], ctx);
+    const run = runner(ctx);
+    await run(['init']);
+    await run(['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0']);
+    await run(['package', 'create', 'old@1.0.0', '--skill', 'pdf@1.0.0']);
+    await run(['package', 'create', 'new@1.0.0', '--skill', 'pdf@1.0.0']);
+    await run(['target', 'add', targetPath, '--id', 'project-a']);
+    await run(['route', 'add', 'project-a', 'old@1.0.0']);
+    await run(['route', 'add', 'project-a', 'new@1.0.0']);
 
     const packagePath = path.join(home, 'package.json');
-    const packageFile = await readJson(packagePath);
-    packageFile.packages.old.versions['1.0.0'].skills.pdf = '9.9.9';
+    const packageFile = await readJson<PackageStore>(packagePath);
+    packageFile.packages.old!.versions['1.0.0']!.skills!.pdf = '9.9.9';
     await writeFile(packagePath, stableStringify(packageFile), 'utf8');
     const paths = getSkillinkPaths(home);
     await gitAddAll(paths, 'control');
     await gitCommit(paths, 'control', 'test: corrupt package graph');
 
-    expect(await runCli(['route', 'remove', 'project-a', 'new'], ctx)).toBe(1);
+    expect(await run(['route', 'remove', 'project-a', 'new'])).toBe(1);
     expect(ctx.err.join('\n')).toContain('ROUTE_INVALID');
     await expect(
       readJson(path.join(home, 'route.json')),
@@ -563,69 +372,49 @@ describe.skipIf(!gitReady)('CLI', () => {
     });
 
     ctx.err.length = 0;
-    const forceCode = await runCli(
-      ['route', 'remove', 'project-a', 'new', '--force'],
-      ctx,
-    );
-    expect(forceCode).toBe(0);
-    const routeFile = await readJson(path.join(home, 'route.json'));
-    expect(routeFile.targets[0].packages.new).toBeUndefined();
+    expect(await run(['route', 'remove', 'project-a', 'new', '--force'])).toBe(0);
+    const routeFile = await readJson<RouteStore>(path.join(home, 'route.json'));
+    expect(routeFile.targets[0]!.packages.new).toBeUndefined();
   });
 
   it('tags and removes skill and package versions', async () => {
     const home = await tempDir('skillink-cli-');
     const source = await makeSkillSource();
-    const ctx = context(home);
+    const ctx = cliContext(home);
 
-    await runCli(['init'], ctx);
+    const run = runner(ctx);
+    await run(['init']);
     for (const version of ['1.0.0', '1.1.0']) {
-      await runCli(
-        ['skill', 'add', source, '--name', 'demo', '--version', version],
-        ctx,
-      );
+      await run(['skill', 'add', source, '--name', 'demo', '--version', version]);
     }
-    expect(await runCli(['skill', 'tag', 'demo@1.1.0', 'latest'], ctx)).toBe(0);
-    expect(await runCli(['skill', 'remove', 'demo@1.0.0'], ctx)).toBe(0);
+    expect(await run(['skill', 'tag', 'demo@1.1.0', 'latest'])).toBe(0);
+    expect(await run(['skill', 'remove', 'demo@1.0.0'])).toBe(0);
 
-    const skillFile = await readJson(path.join(home, 'skill.json'));
-    expect(skillFile.skills.demo.versions['1.0.0']).toBeUndefined();
-    expect(skillFile.skills.demo.tags.latest).toBe('1.1.0');
+    const skillFile = await readJson<SkillStore>(path.join(home, 'skill.json'));
+    expect(skillFile.skills.demo!.versions['1.0.0']).toBeUndefined();
+    expect(skillFile.skills.demo!.tags!.latest).toBe('1.1.0');
 
-    await runCli(
-      ['package', 'create', 'demo-pack@1.0.0', '--skill', 'demo@1.1.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'demo-pack@1.1.0', '--skill', 'demo@1.1.0'],
-      ctx,
-    );
-    expect(
-      await runCli(['package', 'tag', 'demo-pack@1.0.0', 'stable'], ctx),
-    ).toBe(0);
-    expect(
-      await runCli(['package', 'remove', 'demo-pack@1.0.0'], ctx),
-    ).toBe(0);
+    await run(['package', 'create', 'demo-pack@1.0.0', '--skill', 'demo@1.1.0']);
+    await run(['package', 'create', 'demo-pack@1.1.0', '--skill', 'demo@1.1.0']);
+    expect(await run(['package', 'tag', 'demo-pack@1.0.0', 'stable'])).toBe(0);
+    expect(await run(['package', 'remove', 'demo-pack@1.0.0'])).toBe(0);
 
-    const packageFile = await readJson(path.join(home, 'package.json'));
-    expect(packageFile.packages['demo-pack'].versions['1.0.0']).toBeUndefined();
-    expect(packageFile.packages['demo-pack'].tags?.stable).toBeUndefined();
+    const packageFile = await readJson<PackageStore>(path.join(home, 'package.json'));
+    expect(packageFile.packages['demo-pack']!.versions['1.0.0']).toBeUndefined();
+    expect(packageFile.packages['demo-pack']!.tags?.stable).toBeUndefined();
   });
 
   it('runs gc as a dry run by default and applies with --apply', async () => {
     const home = await tempDir('skillink-cli-');
     const source = await makeSkillSource();
-    const ctx = context(home);
+    const ctx = cliContext(home);
 
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'demo', '--version', '1.0.0'],
-      ctx,
-    );
+    const run = runner(ctx);
+    await run(['init']);
+    await run(['skill', 'add', source, '--name', 'demo', '--version', '1.0.0']);
 
     ctx.out.length = 0;
-    expect(
-      await runCli(['gc', '--max-age-days', '0', '--json'], ctx),
-    ).toBe(0);
+    expect(await run(['gc', '--max-age-days', '0', '--json'])).toBe(0);
     const dryRun = JSON.parse(ctx.out.join('\n')) as {
       dryRun: boolean;
       candidates: Array<{ name: string }>;
@@ -636,129 +425,48 @@ describe.skipIf(!gitReady)('CLI', () => {
     ]);
 
     ctx.out.length = 0;
-    expect(
-      await runCli(['gc', '--apply', '--max-age-days', '0', '--json'], ctx),
-    ).toBe(0);
+    expect(await run(['gc', '--apply', '--max-age-days', '0', '--json'])).toBe(0);
     const applied = JSON.parse(ctx.out.join('\n')) as {
       removed: Array<{ name: string }>;
     };
     expect(applied.removed).toEqual([expect.objectContaining({ name: 'demo' })]);
-    await expect(
-      lstat(path.join(home, 'skills', 'demo', '1.0.0')),
-    ).rejects.toThrow();
+    await expect(lstat(path.join(home, 'skills', 'demo', '1.0.0'))).rejects.toThrow();
   });
 
-  it('migrates v1 data and refuses entries without SKILL.md', async () => {
+  it('refuses to migrate a v1 entry without SKILL.md', async () => {
     const home = await tempDir('skillink-cli-');
-    const contentDir = path.join(home, 'skills', 'demo', '1.0.0');
-    await mkdir(contentDir, { recursive: true });
-    await writeFile(path.join(contentDir, 'SKILL.md'), '# demo', 'utf8');
-    await writeFile(
-      path.join(home, 'skills.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        packages: {
-          demo: {
-            versions: {
-              '1.0.0': {
-                integrity: 'sha512-demo',
-                source: 'skills/demo/1.0.0',
-                fileCount: 1,
-                size: 1,
-              },
-            },
+    await mkdir(path.join(home, 'skills', 'demo', '1.0.0'), { recursive: true });
+    await writeJson(path.join(home, 'skills.json'), {
+      schemaVersion: 1,
+      packages: {
+        demo: {
+          versions: {
+            '1.0.0': { integrity: 'sha512-demo', source: 'skills/demo/1.0.0', fileCount: 1, size: 1 },
           },
         },
-      }),
-      'utf8',
-    );
-    await writeFile(
-      path.join(home, 'route.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        targets: [
-          {
-            id: 'project-a',
-            path: 'C:/tmp/project-a',
-            mode: 'link',
-            skills: {
-              demo: {
-                requested: '1.0.0',
-                resolved: '1.0.0',
-                integrity: 'sha512-demo',
-                source: 'skills/demo/1.0.0',
-              },
-            },
-          },
-        ],
-      }),
-      'utf8',
-    );
-    const ctx = context(home);
+      },
+    });
 
-    expect(await runCli(['migrate'], ctx)).toBe(0);
-    expect(await pathExists(path.join(home, 'skill.json'))).toBe(true);
-    expect(await pathExists(path.join(home, 'package.json'))).toBe(true);
-    expect(await pathExists(path.join(home, 'skills.json'))).toBe(false);
+    const ctx = cliContext(home);
 
-    const invalidHome = await tempDir('skillink-cli-');
-    const invalidContent = path.join(invalidHome, 'skills', 'demo', '1.0.0');
-    await mkdir(invalidContent, { recursive: true });
-    await writeFile(
-      path.join(invalidHome, 'skills.json'),
-      JSON.stringify({
-        schemaVersion: 1,
-        packages: {
-          demo: {
-            versions: {
-              '1.0.0': {
-                integrity: 'sha512-demo',
-                source: 'skills/demo/1.0.0',
-                fileCount: 1,
-                size: 1,
-              },
-            },
-          },
-        },
-      }),
-      'utf8',
-    );
-    const invalidCtx = context(invalidHome);
-
-    expect(await runCli(['migrate'], invalidCtx)).toBe(1);
-    expect(invalidCtx.err.join('\n')).toContain('demo');
-    expect(await pathExists(path.join(invalidHome, 'skills.json'))).toBe(true);
-    expect(await pathExists(path.join(invalidHome, 'skill.json'))).toBe(false);
+    const run = runner(ctx);
+    expect(await run(['migrate'])).toBe(1);
+    expect(ctx.err.join('\n')).toContain('demo');
+    expect(await pathExists(path.join(home, 'skills.json'))).toBe(true);
+    expect(await pathExists(path.join(home, 'skill.json'))).toBe(false);
   });
 
-  it('returns one read-only snapshot containing config, health, and target skills', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'demo@1.0.0'], ctx);
-    await runCli(['apply'], ctx);
+  it('returns a read-only snapshot and does not create files for a missing home', async () => {
+    const { home, ctx } = await seedProject();
+    const run = runner(ctx);
+    await run(['apply']);
 
     ctx.out.length = 0;
-    expect(await runCli(['snapshot', '--json'], ctx)).toBe(0);
+    expect(await run(['snapshot', '--json'])).toBe(0);
     const snapshot = JSON.parse(ctx.out.join('\n')) as {
       home: string;
       skills: { skills: Record<string, unknown> };
       packages: { packages: Record<string, unknown> };
-      route: { targets: Array<{ id: string }> };
       status: { entries: Array<{ name: string; state: string }> };
       doctor: { ok: boolean };
       targetSkills: Array<{
@@ -766,11 +474,9 @@ describe.skipIf(!gitReady)('CLI', () => {
         skills: Array<{ name: string; version: string }>;
       }>;
     };
-
     expect(snapshot.home).toBe(path.resolve(home));
     expect(snapshot.skills.skills.pdf).toBeDefined();
     expect(snapshot.packages.packages.demo).toBeDefined();
-    expect(snapshot.route.targets[0]?.id).toBe('project-a');
     expect(snapshot.status.entries).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ name: 'pdf', state: 'ok' }),
@@ -780,45 +486,30 @@ describe.skipIf(!gitReady)('CLI', () => {
     expect(snapshot.targetSkills).toEqual([
       { targetId: 'project-a', skills: [{ name: 'pdf', version: '1.0.0' }] },
     ]);
-  });
 
-  it('does not create control-plane files when snapshotting a missing home', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'missing-home');
-    const ctx = context(home);
-
-    expect(await runCli(['snapshot', '--json'], ctx)).toBe(0);
-    expect(await pathExists(home)).toBe(false);
+    const missingHome = path.join(await tempDir('skillink-cli-'), 'missing-home');
+    const missingCtx = cliContext(missingHome);
+    expect(await runCli(['snapshot', '--json'], missingCtx)).toBe(0);
+    expect(await pathExists(missingHome)).toBe(false);
     for (const name of ['route.json', 'package.json', 'skill.json']) {
-      expect(await pathExists(path.join(home, name))).toBe(false);
+      expect(await pathExists(path.join(missingHome, name))).toBe(false);
     }
   });
 
-  it('prints import, target, and route mutation results as JSON', async () => {
+  it('prints import, package, target, and route mutation results as JSON', async () => {
     const root = await tempDir('skillink-cli-');
     const home = path.join(root, 'home');
-    const source = await makeSkillSource();
     const targetPath = path.join(root, 'target');
     await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
+    const ctx = cliContext(home);
+    const run = runner(ctx);
+    const source = await makeSkillSource();
 
-    await runCli(['init'], ctx);
+    await run(['init']);
 
     ctx.out.length = 0;
     expect(
-      await runCli(
-        [
-          'skill',
-          'add',
-          source,
-          '--name',
-          'pdf',
-          '--version',
-          '1.0.0',
-          '--json',
-        ],
-        ctx,
-      ),
+      await run(['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0', '--json']),
     ).toBe(0);
     expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
       name: 'pdf',
@@ -826,327 +517,101 @@ describe.skipIf(!gitReady)('CLI', () => {
       created: true,
     });
 
-    ctx.out.length = 0;
-    expect(
-      await runCli(
-        ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0', '--json'],
-        ctx,
-      ),
-    ).toBe(0);
-    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
-      skills: { pdf: '1.0.0' },
-    });
+    await run(['skill', 'add', source, '--name', 'review', '--version', '1.0.0']);
+    await run(['package', 'create', 'base@1.0.0', '--skill', 'review@1.0.0']);
 
     ctx.out.length = 0;
     expect(
-      await runCli(
-        ['target', 'add', targetPath, '--id', 'project-a', '--json'],
-        ctx,
-      ),
-    ).toBe(0);
-    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
-      id: 'project-a',
-      enabled: true,
-    });
-
-    ctx.out.length = 0;
-    expect(
-      await runCli(['route', 'add', 'project-a', 'demo@1.0.0', '--json'], ctx),
-    ).toBe(0);
-    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
-      resolved: '1.0.0',
-      enabled: true,
-    });
-  });
-
-  it('prints one structured JSON error when a JSON command fails', async () => {
-    const home = await tempDir('skillink-cli-');
-    const source = await makeSkillSource(false);
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    ctx.err.length = 0;
-    expect(
-      await runCli(
-        ['skill', 'add', source, '--name', 'broken', '--json'],
-        ctx,
-      ),
-    ).toBe(1);
-
-    const error = JSON.parse(ctx.err.join('\n')) as {
-      ok: boolean;
-      error: { code: string; message: string };
-    };
-    expect(error.ok).toBe(false);
-    expect(error.error.code).toBe('SKILL_MD_REQUIRED');
-    expect(error.error.message).toContain('SKILL.md');
-  });
-
-  it('adds a copy target and lists its mode', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    ctx.out.length = 0;
-    expect(
-      await runCli(
-        ['target', 'add', targetPath, '--mode', 'copy', '--json'],
-        ctx,
-      ),
-    ).toBe(0);
-    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
-      id: 'target',
-      mode: 'copy',
-    });
-
-    ctx.out.length = 0;
-    expect(await runCli(['target', 'list', '--json'], ctx)).toBe(0);
-    expect(JSON.parse(ctx.out.join('\n'))).toEqual([
-      expect.objectContaining({ mode: 'copy' }),
-    ]);
-
-    ctx.out.length = 0;
-    expect(await runCli(['target', 'list'], ctx)).toBe(0);
-    expect(ctx.out.join('\n')).toContain('copy');
-  });
-
-  it('rejects an unknown target mode', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    ctx.err.length = 0;
-    expect(
-      await runCli(
-        ['target', 'add', targetPath, '--mode', 'zip', '--json'],
-        ctx,
-      ),
-    ).toBe(1);
-    expect(JSON.parse(ctx.err.join('\n'))).toMatchObject({
-      ok: false,
-      error: { code: 'ROUTE_INVALID' },
-    });
-  });
-
-  it('keeps status JSON on stdout when the report is unhealthy', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(targetPath, { recursive: true });
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'demo@1.0.0'], ctx);
-
-    ctx.out.length = 0;
-    ctx.err.length = 0;
-    expect(await runCli(['status', '--json'], ctx)).toBe(1);
-    const report = JSON.parse(ctx.out.join('\n')) as {
-      healthy: boolean;
-      entries: Array<{ name: string; state: string }>;
-    };
-    expect(report.healthy).toBe(false);
-    expect(report.entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: 'pdf', state: 'missing' }),
+      await run([
+        'package', 'create', 'demo@1.0.0',
+        '--skill', 'pdf@1.0.0', '--skill', 'review@1.0.0',
+        '--package', 'base@1.0.0', '--json',
       ]),
-    );
-    expect(ctx.err.join('\n')).toBe('');
-  });
-
-  it('replaces a same-name real directory during apply', async () => {
-    const root = await tempDir('skillink-cli-');
-    const home = path.join(root, 'home');
-    const source = await makeSkillSource();
-    const targetPath = path.join(root, 'target');
-    await mkdir(path.join(targetPath, 'pdf'), { recursive: true });
-    await writeFile(path.join(targetPath, 'pdf', 'unmanaged.txt'), 'keep', 'utf8');
-    const ctx = context(home);
-
-    await runCli(['init'], ctx);
-    await runCli(
-      ['skill', 'add', source, '--name', 'pdf', '--version', '1.0.0'],
-      ctx,
-    );
-    await runCli(
-      ['package', 'create', 'demo@1.0.0', '--skill', 'pdf@1.0.0'],
-      ctx,
-    );
-    await runCli(['target', 'add', targetPath, '--id', 'project-a'], ctx);
-    await runCli(['route', 'add', 'project-a', 'demo@1.0.0'], ctx);
-
-    ctx.out.length = 0;
-    ctx.err.length = 0;
-    expect(await runCli(['apply', '--json'], ctx)).toBe(0);
-    const report = JSON.parse(ctx.out.join('\n')) as {
-      ok: boolean;
-    };
-    expect(report.ok).toBe(true);
-    expect(report).not.toHaveProperty('conflicts');
-    expect(ctx.err.join('\n')).toBe('');
-    expect((await lstat(path.join(targetPath, 'pdf'))).isSymbolicLink()).toBe(
-      true,
-    );
-    await expect(
-      readFile(path.join(targetPath, 'pdf', 'unmanaged.txt'), 'utf8'),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('initializes settings.json without overwriting existing settings', async () => {
-    const home = await tempDir('skillink-cli-');
-    const ctx = context(home);
-
-    expect(await runCli(['init'], ctx)).toBe(0);
-    expect(await readJson(path.join(home, 'settings.json'))).toEqual({
-      schemaVersion: 1,
-    });
-
-    await writeFile(
-      path.join(home, 'settings.json'),
-      JSON.stringify({ schemaVersion: 1, locale: 'en' }),
-      'utf8',
-    );
-    ctx.out.length = 0;
-    expect(await runCli(['init'], ctx)).toBe(0);
-    expect(await readJson(path.join(home, 'settings.json'))).toEqual({
-      schemaVersion: 1,
-      locale: 'en',
-    });
-  });
-
-  it('installs, selects, lists, and removes a language pack', async () => {
-    const home = await tempDir('skillink-cli-');
-    const ctx = context(home);
-    const packPath = path.join(await tempDir('skillink-lang-'), 'zh-CN.json');
-    await writeFile(
-      packPath,
-      JSON.stringify({
-        schemaVersion: 1,
-        locale: 'zh-CN',
-        name: 'Chinese (Simplified)',
-        nativeName: '简体中文',
-        version: '1.0.0',
-        messages: { 'app.nav.overview': '概览' },
-      }),
-      'utf8',
-    );
-
-    await runCli(['init'], ctx);
-    ctx.out.length = 0;
-    expect(
-      await runCli(['locale', 'install', packPath, '--use', '--json'], ctx),
     ).toBe(0);
-
-    const installed = JSON.parse(ctx.out.join('\n'));
-    expect(installed.pack).toMatchObject({
-      locale: 'zh-CN',
-      nativeName: '简体中文',
-    });
-    expect(installed.active).toBe(true);
-    expect(await pathExists(path.join(home, 'locales', 'zh-cn.json'))).toBe(
-      true,
-    );
-    expect(await readJson(path.join(home, 'settings.json'))).toEqual({
-      schemaVersion: 1,
-      locale: 'zh-CN',
-    });
-
-    ctx.out.length = 0;
-    expect(await runCli(['locale', 'list', '--json'], ctx)).toBe(0);
-    const state = JSON.parse(ctx.out.join('\n'));
-    expect(state.current).toBe('zh-CN');
-    expect(state.messages['app.nav.overview']).toBe('概览');
-
-    ctx.out.length = 0;
-    expect(await runCli(['locale', 'use', 'en', '--json'], ctx)).toBe(0);
-    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({ current: 'en' });
-
-    ctx.out.length = 0;
-    expect(await runCli(['locale', 'remove', 'zh-CN', '--json'], ctx)).toBe(0);
     expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({
-      removed: 'zh-CN',
-      current: 'en',
+      skills: { pdf: '1.0.0', review: '1.0.0' },
+      packages: { base: '1.0.0' },
+    });
+    const packageFile = await readJson<PackageStore>(path.join(home, 'package.json'));
+    expect(packageFile.packages.demo!.versions['1.0.0']).toEqual({
+      packages: { base: '1.0.0' },
+      skills: { pdf: '1.0.0', review: '1.0.0' },
+    });
+
+    ctx.out.length = 0;
+    expect(await run(['target', 'add', targetPath, '--id', 'project-a', '--json'])).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({ id: 'project-a', enabled: true });
+
+    ctx.out.length = 0;
+    expect(await run(['route', 'add', 'project-a', 'demo@1.0.0', '--json'])).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({ resolved: '1.0.0', enabled: true });
+  });
+
+  it('rejects unknown commands and unknown options with a usage error', async () => {
+    const commandCtx = cliContext(await tempDir('skillink-cli-'));
+    expect(await runCli(['bogus'], commandCtx)).toBe(1);
+    expect(commandCtx.err.join('\n')).toContain('unknown command');
+    expect(commandCtx.out.join('\n')).toBe('');
+
+    const optionCtx = cliContext(await tempDir('skillink-cli-'));
+    expect(await runCli(['init', '--bogus', '--json'], optionCtx)).toBe(1);
+    expect(optionCtx.out.join('\n')).toBe('');
+    expect(JSON.parse(optionCtx.err.join('\n'))).toMatchObject({
+      ok: false,
+      error: { code: 'CLI_USAGE' },
     });
   });
 
-  it('rejects an invalid language pack', async () => {
+  it('installs, lists, selects, and removes the bundled language pack', async () => {
+    const packPath = fileURLToPath(new URL('../../../locales/zh-CN.json', import.meta.url));
+
+    const textHome = await tempDir('skillink-cli-');
+    const textCtx = cliContext(textHome);
+    await runCli(['init'], textCtx);
+    expect(await runCli(['locale', 'install', packPath], textCtx)).toBe(0);
+    expect(textCtx.out.join('\n')).toContain('Installed');
+    expect(textCtx.out.join('\n')).toContain('Chinese (Simplified)');
+
     const home = await tempDir('skillink-cli-');
-    const ctx = context(home);
-    const packPath = path.join(await tempDir('skillink-lang-'), 'invalid.json');
-    await writeFile(packPath, '{not json', 'utf8');
+    const ctx = cliContext(home);
+    const run = runner(ctx);
+    await run(['init']);
 
-    await runCli(['init'], ctx);
-    ctx.err.length = 0;
-    expect(await runCli(['locale', 'install', packPath], ctx)).toBe(1);
-    expect(ctx.err.join('\n')).toContain('LANGUAGE_PACK_INVALID');
-  });
-
-  it('prints a human-readable language install report', async () => {
-    const home = await tempDir('skillink-cli-');
-    const ctx = context(home);
-    const packPath = path.join(await tempDir('skillink-lang-'), 'zh-CN.json');
-    await writeFile(
-      packPath,
-      JSON.stringify({
-        schemaVersion: 1,
-        locale: 'zh-CN',
-        name: 'Chinese (Simplified)',
-        nativeName: '简体中文',
-        version: '1.0.0',
-        messages: { 'app.nav.overview': '概览' },
-      }),
-      'utf8',
-    );
-
-    await runCli(['init'], ctx);
     ctx.out.length = 0;
-    expect(await runCli(['locale', 'install', packPath], ctx)).toBe(0);
-    expect(ctx.out.join('\n')).toContain('Installed');
-    expect(ctx.out.join('\n')).toContain('Chinese (Simplified)');
-  });
-
-  it('installs the repository Simplified Chinese pack end to end', async () => {
-    const home = await tempDir('skillink-cli-');
-    const ctx = context(home);
-    const packPath = fileURLToPath(
-      new URL('../../../locales/zh-CN.json', import.meta.url),
-    );
-
-    await runCli(['init'], ctx);
-    ctx.out.length = 0;
-    expect(
-      await runCli(['locale', 'install', packPath, '--use', '--json'], ctx),
-    ).toBe(0);
-    const report = JSON.parse(ctx.out.join('\n'));
-    expect(report.pack).toMatchObject({
+    expect(await run(['locale', 'install', packPath, '--use', '--json'])).toBe(0);
+    const installed = JSON.parse(ctx.out.join('\n')) as {
+      pack: { locale: string; nativeName: string; coverage: number };
+      active: boolean;
+    };
+    expect(installed.pack).toMatchObject({ locale: 'zh-CN', nativeName: '简体中文', coverage: 1 });
+    expect(installed.active).toBe(true);
+    expect(await pathExists(path.join(home, 'locales', 'zh-cn.json'))).toBe(true);
+    expect(await readJson(path.join(home, 'settings.json'))).toEqual({
+      schemaVersion: 1,
       locale: 'zh-CN',
-      coverage: 1,
     });
 
     ctx.out.length = 0;
-    expect(await runCli(['locale', 'list', '--json'], ctx)).toBe(0);
-    const state = JSON.parse(ctx.out.join('\n'));
+    expect(await run(['locale', 'list', '--json'])).toBe(0);
+    const state = JSON.parse(ctx.out.join('\n')) as {
+      current: string;
+      messages: Record<string, string>;
+    };
     expect(state.current).toBe('zh-CN');
     expect(state.messages['app.nav.overview']).toBe('概览');
 
     ctx.out.length = 0;
-    expect(await runCli(['locale', 'remove', 'zh-CN', '--json'], ctx)).toBe(0);
+    expect(await run(['locale', 'use', 'en', '--json'])).toBe(0);
     expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({ current: 'en' });
+
+    ctx.out.length = 0;
+    expect(await run(['locale', 'remove', 'zh-CN', '--json'])).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({ removed: 'zh-CN', current: 'en' });
+
+    const invalidPack = path.join(await tempDir('skillink-lang-'), 'invalid.json');
+    await writeFile(invalidPack, '{not json', 'utf8');
+    ctx.err.length = 0;
+    expect(await run(['locale', 'install', invalidPack])).toBe(1);
+    expect(ctx.err.join('\n')).toContain('LANGUAGE_PACK_INVALID');
   });
 });

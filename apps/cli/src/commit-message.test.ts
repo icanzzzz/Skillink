@@ -2,17 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { buildCliCommitMessage, inferScope } from './commit-message.js';
 
 describe('commit messages', () => {
-  it('prefers the command path for the scope', () => {
+  it('infers scopes from the command path or the changed files', () => {
     expect(inferScope('skill add', ['route.json'])).toBe('skill');
     expect(inferScope('package create', ['skill.json'])).toBe('package');
     expect(inferScope('target remove', ['route.json'])).toBe('target');
     expect(inferScope('route add', ['route.json'])).toBe('route');
-    expect(inferScope('gc', ['skill.json', 'skills/pdf/1.0.0/SKILL.md'])).toBe(
-      'gc',
-    );
-  });
+    expect(inferScope('gc', ['skill.json', 'skills/pdf/1.0.0/SKILL.md'])).toBe('gc');
 
-  it('derives a scope from changed files when the command is unknown', () => {
     expect(inferScope('', ['package.json'])).toBe('package');
     expect(inferScope('', ['skill.json'])).toBe('skill');
     expect(inferScope('', ['locales/zh-CN.json'])).toBe('locale');
@@ -22,7 +18,7 @@ describe('commit messages', () => {
     expect(inferScope('', [])).toBe('config');
   });
 
-  it('builds a control commit message with command and changed files', () => {
+  it('builds control and skills commit messages', () => {
     const message = buildCliCommitMessage({
       repo: 'control',
       commandPath: 'skill add',
@@ -37,10 +33,8 @@ describe('commit messages', () => {
       'Command: skillink skill add C:/src/pdf --name pdf',
     );
     expect(message).toContain('Changed:\n- route.json\n- skill.json');
-  });
 
-  it('omits the command line when there are no arguments', () => {
-    const message = buildCliCommitMessage({
+    const withoutArguments = buildCliCommitMessage({
       repo: 'control',
       commandPath: 'init',
       argv: [],
@@ -48,12 +42,9 @@ describe('commit messages', () => {
       summary: 'control plane',
       changedFiles: ['route.json'],
     });
+    expect(withoutArguments).not.toContain('Command:');
 
-    expect(message).not.toContain('Command:');
-  });
-
-  it('forces the skills scope in the skills repository', () => {
-    const message = buildCliCommitMessage({
+    const skillsMessage = buildCliCommitMessage({
       repo: 'skills',
       commandPath: 'skill add',
       argv: ['skill', 'add', 'pdf'],
@@ -61,9 +52,8 @@ describe('commit messages', () => {
       summary: 'pdf@1.0.0',
       changedFiles: ['pdf/1.0.0/SKILL.md'],
     });
-
-    expect(message.split('\n')[0]).toBe('skillink(skills): add pdf@1.0.0');
-    expect(message).toContain('Changed:\n- pdf/1.0.0/SKILL.md');
+    expect(skillsMessage.split('\n')[0]).toBe('skillink(skills): add pdf@1.0.0');
+    expect(skillsMessage).toContain('Changed:\n- pdf/1.0.0/SKILL.md');
   });
 
   it('truncates long subjects and long file lists', () => {

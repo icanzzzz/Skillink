@@ -1,42 +1,22 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises';
-import os from 'node:os';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { cliContext, tempDir } from '@test-support';
 import { createCommandRuntime } from './command-runtime.js';
 import { runCli } from './run.js';
 
-const dirs: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
-
 describe('CLI command layer', () => {
   it('runs commands without the executable entry guard', async () => {
-    const home = await mkdtemp(path.join(os.tmpdir(), 'skillink-run-'));
-    dirs.push(home);
-    const out: string[] = [];
+    const home = await tempDir('skillink-run-');
+    const ctx = cliContext(home);
 
-    expect(
-      await runCli(['init'], {
-        home,
-        stdout: (line) => out.push(line),
-        stderr: () => undefined,
-      }),
-    ).toBe(0);
-    expect(out.join('\n')).toContain('Initialized');
+    expect(await runCli(['init'], ctx)).toBe(0);
+    expect(ctx.out.join('\n')).toContain('Initialized');
   });
 
   it('exposes paths and home initialization through the command runtime', async () => {
-    const home = await mkdtemp(path.join(os.tmpdir(), 'skillink-runtime-'));
-    dirs.push(home);
-    const context = {
-      home,
-      stdout: () => undefined,
-      stderr: () => undefined,
-    };
+    const home = await tempDir('skillink-runtime-');
+    const context = cliContext(home);
     const runtime = createCommandRuntime(context, ['env'], () => undefined);
 
     expect(runtime.paths().home).toBe(path.resolve(home));
@@ -45,16 +25,12 @@ describe('CLI command layer', () => {
   });
 
   it('keeps the historical command order in help output', async () => {
-    const out: string[] = [];
+    const ctx = cliContext();
 
-    expect(
-      await runCli(['--help'], {
-        stdout: (line) => out.push(line),
-        stderr: () => undefined,
-      }),
-    ).toBe(0);
+    expect(await runCli(['--help'], ctx)).toBe(0);
+    expect(ctx.out.join('\n')).toContain('Usage');
 
-    const text = out.join('\n');
+    const text = ctx.out.join('\n');
     let previous = -1;
     for (const name of [
       'init',
