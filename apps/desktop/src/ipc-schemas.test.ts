@@ -21,116 +21,131 @@ import {
   TargetRemoveRequestSchema,
 } from './ipc-schemas.js';
 
+interface ValidFixture {
+  readonly input: Record<string, unknown>;
+  readonly expected?: Record<string, unknown>;
+}
+
 interface Channel {
   readonly name: string;
   readonly schema: {
     parse: (value: unknown) => unknown;
     safeParse: (value: unknown) => { success: boolean };
   };
-  readonly valid: Record<string, unknown>;
-  readonly invalid: Record<string, unknown>;
-  readonly expected?: Record<string, unknown>;
+  readonly valid: readonly ValidFixture[];
+  readonly invalid: readonly Record<string, unknown>[];
 }
 
+// 每行一个 channel；字段级校验各占一条 fixture，不跨 channel 借用同类错误。
 const channels: readonly Channel[] = [
-  // 每个 channel 一行合法 payload + 一个非法 payload；不同错误码各自一行。
   {
     name: 'skill import', schema: ImportSkillRequestSchema,
-    valid: { sourceDir: 'C:/Projects/example', name: 'example', version: '1.0.0' },
-    invalid: { sourceDir: '' },
+    valid: [{ input: { sourceDir: 'C:/Projects/example', name: 'example', version: '1.0.0' } }],
+    invalid: [{ sourceDir: '' }, { name: 'example' }],
   },
   {
     name: 'skill scan', schema: ScanSkillsRequestSchema,
-    valid: { sourceDir: 'C:/Projects/skills' }, invalid: { sourceDir: '' },
+    valid: [{ input: { sourceDir: 'C:/Projects/skills' } }],
+    invalid: [{ sourceDir: '' }, { sourceDir: 'C:/skills', extra: true }],
   },
   {
     name: 'target add', schema: AddTargetRequestSchema,
-    valid: { path: 'C:/Projects/skills', mode: 'link' },
-    invalid: { path: 'C:/Projects/skills', mode: 'hardlink' },
+    valid: [{ input: { path: 'C:/Projects/skills', mode: 'link' } }],
+    invalid: [{ path: 'C:/Projects/skills', mode: 'hardlink' }],
   },
   {
     name: 'route add', schema: RouteAddRequestSchema,
-    valid: { targetId: 'project-a', name: 'frontend', requested: '^1.0.0' },
-    invalid: { targetId: 'project-a', name: '', requested: '1.0.0' },
+    valid: [{ input: { targetId: 'project-a', name: 'frontend', requested: '^1.0.0' } }],
+    invalid: [
+      { targetId: 'project-a', name: '', requested: '1.0.0' },
+      { targetId: 'project-a', name: 'frontend', requested: '' },
+    ],
   },
   {
     name: 'route remove', schema: RouteRemoveRequestSchema,
-    valid: { targetId: 'project-a', name: 'frontend' },
-    invalid: { targetId: 'project-a', name: '' },
+    valid: [{ input: { targetId: 'project-a', name: 'frontend' } }],
+    invalid: [{ targetId: 'project-a', name: '' }],
   },
   {
     name: 'route enable', schema: RouteEnableRequestSchema,
-    valid: { targetId: 'project-a', name: 'frontend', enabled: true },
-    invalid: { targetId: 'project-a', name: '', enabled: true },
+    valid: [{ input: { targetId: 'project-a', name: 'frontend', enabled: true } }],
+    invalid: [{ targetId: 'project-a', name: '', enabled: true }],
   },
   {
     name: 'target remove', schema: TargetRemoveRequestSchema,
-    valid: { id: 'project-a' }, invalid: { id: '' },
+    valid: [{ input: { id: 'project-a' } }], invalid: [{ id: '' }],
   },
   {
     name: 'target enable', schema: TargetEnableRequestSchema,
-    valid: { id: 'project-a', enabled: false }, invalid: { id: 'project-a' },
+    valid: [{ input: { id: 'project-a', enabled: false } }], invalid: [{ id: 'project-a' }],
   },
   {
     name: 'target mode', schema: TargetModeRequestSchema,
-    valid: { id: 'project-a', mode: 'copy' },
-    invalid: { id: 'project-a', mode: 'hardlink' },
+    valid: [{ input: { id: 'project-a', mode: 'copy' } }],
+    invalid: [{ id: 'project-a', mode: 'hardlink' }],
   },
   {
     name: 'skill tag', schema: SkillTagRequestSchema,
-    valid: { name: 'pdf', version: '1.0.0', tag: 'stable' },
-    invalid: { name: 'pdf', version: '1.0.0', tag: '' },
+    valid: [{ input: { name: 'pdf', version: '1.0.0', tag: 'stable' } }],
+    invalid: [{ name: 'pdf', version: '1.0.0', tag: '' }],
   },
   {
     name: 'skill remove', schema: SkillRemoveRequestSchema,
-    valid: { name: 'pdf', version: '1.0.0' }, invalid: { name: 'pdf' },
+    valid: [{ input: { name: 'pdf', version: '1.0.0' } }], invalid: [{ name: 'pdf' }],
   },
   {
     name: 'package tag', schema: PackageTagRequestSchema,
-    valid: { name: 'frontend', version: '1.0.0', tag: 'latest' },
-    invalid: { name: 'frontend', version: '1.0.0', tag: '' },
+    valid: [{ input: { name: 'frontend', version: '1.0.0', tag: 'latest' } }],
+    invalid: [{ name: 'frontend', version: '1.0.0', tag: '' }],
   },
   {
     name: 'package remove', schema: PackageRemoveRequestSchema,
-    valid: { name: 'frontend', version: '1.0.0' }, invalid: { name: 'frontend' },
+    valid: [{ input: { name: 'frontend', version: '1.0.0' } }], invalid: [{ name: 'frontend' }],
   },
   {
     name: 'package create', schema: CreatePackageRequestSchema,
-    valid: { name: 'frontend', version: '1.0.0', skills: { pdf: '1.0.0' } },
-    expected: { name: 'frontend', version: '1.0.0', skills: { pdf: '1.0.0' }, packages: {} },
-    invalid: { name: 'frontend', version: '1.0.0' },
+    valid: [{ input: { name: 'frontend', version: '1.0.0', skills: { pdf: '1.0.0' } }, expected: { name: 'frontend', version: '1.0.0', skills: { pdf: '1.0.0' }, packages: {} } }],
+    invalid: [{ name: 'frontend', version: '1.0.0' }, { name: 'frontend', version: '1.0.0', skills: { pdf: '' } }],
   },
   {
     name: 'gc', schema: GcRequestSchema,
-    valid: { dryRun: true, keepTagged: false, maxAgeDays: 0 },
-    invalid: { maxAgeDays: -1 },
+    valid: [{ input: { dryRun: true, keepTagged: false, maxAgeDays: 0 } }, { input: {} }],
+    invalid: [{ maxAgeDays: -1 }],
   },
   {
     name: 'apply', schema: ApplyRequestSchema,
-    valid: { dryRun: true }, invalid: { unknown: true },
+    valid: [{ input: { dryRun: true } }],
+    invalid: [{ unknown: true }, { prune: true }],
   },
   {
     name: 'language install', schema: LanguageInstallRequestSchema,
-    valid: { path: 'C:/packs/zh-CN.json', use: true, force: true },
-    invalid: { path: '' },
+    valid: [
+      { input: { path: 'C:/packs/zh-CN.json', use: true, force: true } },
+      { input: { path: 'C:/packs/zh-CN.json' } },
+    ],
+    invalid: [{ path: '' }],
   },
   {
     name: 'language use', schema: LanguageUseRequestSchema,
-    valid: { locale: 'zh-CN' }, invalid: { locale: '' },
+    valid: [{ input: { locale: 'zh-CN' } }], invalid: [{ locale: '' }],
   },
   {
     name: 'language remove', schema: LanguageRemoveRequestSchema,
-    valid: { locale: 'zh-CN' }, invalid: { locale: '' },
+    valid: [{ input: { locale: 'zh-CN' } }], invalid: [{ locale: '' }],
   },
 ];
 
 describe('IPC request schemas', () => {
-  it.each(channels)('accepts a valid $name request', ({ schema, valid, expected }) => {
-    expect(schema.parse(valid)).toEqual(expected ?? valid);
+  it.each(channels)('accepts a valid $name request', ({ schema, valid }) => {
+    for (const { input, expected } of valid) {
+      expect(schema.parse(input), JSON.stringify(input)).toEqual(expected ?? input);
+    }
   });
 
   it.each(channels)('rejects an invalid $name request', ({ schema, invalid }) => {
-    expect(schema.safeParse(invalid).success).toBe(false);
+    for (const payload of invalid) {
+      expect(schema.safeParse(payload).success, JSON.stringify(payload)).toBe(false);
+    }
   });
 
   it('rejects language locale path traversal', () => {
