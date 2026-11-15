@@ -1,59 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { isDevToolsShortcut } from './devtools.js';
 
-function input(
-  overrides: Partial<Parameters<typeof isDevToolsShortcut>[0]> = {},
-): Parameters<typeof isDevToolsShortcut>[0] {
-  return {
-    type: 'keyDown',
-    key: 'F12',
-    control: false,
-    shift: false,
-    alt: false,
-    meta: false,
-    ...overrides,
-  };
+type Input = Parameters<typeof isDevToolsShortcut>[0];
+
+function input(overrides: Partial<Input> = {}): Input {
+  return { type: 'keyDown', key: 'F12', control: false, shift: false, alt: false, meta: false, ...overrides };
 }
 
+const accepted: ReadonlyArray<[string, Input, NodeJS.Platform]> = [
+  ['F12 on Windows', input(), 'win32'],
+  ['F12 on macOS', input(), 'darwin'],
+  ['Ctrl+Shift+I on Windows', input({ key: 'i', control: true, shift: true }), 'win32'],
+  ['Ctrl+Shift+I on Linux', input({ key: 'i', control: true, shift: true }), 'linux'],
+  ['Cmd+Option+I on macOS', input({ key: 'I', alt: true, meta: true }), 'darwin'],
+];
+
+const rejected: ReadonlyArray<[string, Input, NodeJS.Platform]> = [
+  ['key-up events', input({ type: 'keyUp' }), 'win32'],
+  ['Ctrl without Shift', input({ key: 'i', control: true }), 'win32'],
+  ['Shift without Ctrl', input({ key: 'i', shift: true }), 'win32'],
+  ['F11', input({ key: 'F11' }), 'win32'],
+  ['the Windows shortcut on macOS', input({ key: 'i', control: true, shift: true }), 'darwin'],
+];
+
 describe('isDevToolsShortcut', () => {
-  it('accepts F12 on every platform', () => {
-    expect(isDevToolsShortcut(input(), 'win32')).toBe(true);
-    expect(isDevToolsShortcut(input(), 'darwin')).toBe(true);
+  it.each(accepted)('accepts %s', (_label, event, platform) => {
+    expect(isDevToolsShortcut(event, platform)).toBe(true);
   });
 
-  it('accepts Ctrl+Shift+I on Windows and Linux', () => {
-    const shortcut = input({ key: 'i', control: true, shift: true });
-
-    expect(isDevToolsShortcut(shortcut, 'win32')).toBe(true);
-    expect(isDevToolsShortcut(shortcut, 'linux')).toBe(true);
-  });
-
-  it('accepts Cmd+Option+I on macOS', () => {
-    expect(
-      isDevToolsShortcut(
-        input({ key: 'I', alt: true, meta: true }),
-        'darwin',
-      ),
-    ).toBe(true);
-  });
-
-  it('ignores key-up events and incomplete modifiers', () => {
-    expect(isDevToolsShortcut(input({ type: 'keyUp' }), 'win32')).toBe(false);
-    expect(
-      isDevToolsShortcut(input({ key: 'i', control: true }), 'win32'),
-    ).toBe(false);
-    expect(
-      isDevToolsShortcut(input({ key: 'i', shift: true }), 'win32'),
-    ).toBe(false);
-    expect(isDevToolsShortcut(input({ key: 'F11' }), 'win32')).toBe(false);
-  });
-
-  it('does not use the Windows shortcut on macOS', () => {
-    expect(
-      isDevToolsShortcut(
-        input({ key: 'i', control: true, shift: true }),
-        'darwin',
-      ),
-    ).toBe(false);
+  it.each(rejected)('ignores %s', (_label, event, platform) => {
+    expect(isDevToolsShortcut(event, platform)).toBe(false);
   });
 });

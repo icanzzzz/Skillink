@@ -7,62 +7,28 @@ const state: LanguageState = {
   current: 'zh-CN',
   direction: 'ltr',
   packs: [],
-  messages: {
-    'errors.LANGUAGE_PACK_INVALID': '语言包格式无效。',
-  },
+  messages: { 'errors.LANGUAGE_PACK_INVALID': '语言包格式无效。' },
 };
+
+function cliError(code: string, message: string): CliCommandError {
+  return new CliCommandError({ code, message, exitCode: 1 });
+}
+
+const fallbackCases: ReadonlyArray<[string, string, string, LanguageState, string]> = [
+  ['keeps the original message in English', 'LANGUAGE_PACK_INVALID', 'Invalid language pack.', { ...state, current: 'en' }, 'Invalid language pack.'],
+  ['keeps the original message when the pack has no translation', 'PACKAGE_NOT_FOUND', 'Package "demo" is not defined.', state, 'Package "demo" is not defined.'],
+  ['keeps the original message for unknown error codes', 'UNKNOWN_CODE', 'Unknown failure.', state, 'Unknown failure.'],
+];
 
 describe('CLI error localization', () => {
   it('translates known errors with the error code', () => {
-    expect(
-      translateCliError(
-        new CliCommandError({
-          code: 'LANGUAGE_PACK_INVALID',
-          message: 'Invalid language pack.',
-          exitCode: 1,
-        }),
-        state,
-      ).message,
-    ).toBe('语言包格式无效。 (LANGUAGE_PACK_INVALID)');
+    expect(translateCliError(cliError('LANGUAGE_PACK_INVALID', 'Invalid language pack.'), state).message).toBe(
+      '语言包格式无效。 (LANGUAGE_PACK_INVALID)',
+    );
   });
 
-  it('keeps the original message in English', () => {
-    expect(
-      translateCliError(
-        new CliCommandError({
-          code: 'LANGUAGE_PACK_INVALID',
-          message: 'Invalid language pack.',
-          exitCode: 1,
-        }),
-        { ...state, current: 'en' },
-      ).message,
-    ).toBe('Invalid language pack.');
-  });
-
-  it('keeps the original message when the pack has no translation', () => {
-    expect(
-      translateCliError(
-        new CliCommandError({
-          code: 'PACKAGE_NOT_FOUND',
-          message: 'Package "demo" is not defined.',
-          exitCode: 1,
-        }),
-        state,
-      ).message,
-    ).toBe('Package "demo" is not defined.');
-  });
-
-  it('keeps the original message for unknown error codes', () => {
-    expect(
-      translateCliError(
-        new CliCommandError({
-          code: 'UNKNOWN_CODE',
-          message: 'Unknown failure.',
-          exitCode: 1,
-        }),
-        state,
-      ).message,
-    ).toBe('Unknown failure.');
+  it.each(fallbackCases)('%s', (_label, code, message, languageState, expected) => {
+    expect(translateCliError(cliError(code, message), languageState).message).toBe(expected);
   });
 
   it('passes through non-CLI errors', () => {
@@ -72,14 +38,7 @@ describe('CLI error localization', () => {
   });
 
   it('keeps the original message when language state loading fails', async () => {
-    const error = new CliCommandError({
-      code: 'LANGUAGE_PACK_INVALID',
-      message: 'Invalid language pack.',
-      exitCode: 1,
-    });
-
-    await expect(
-      localizeError(error, () => Promise.reject(new Error('no state'))),
-    ).resolves.toBe(error);
+    const error = cliError('LANGUAGE_PACK_INVALID', 'Invalid language pack.');
+    await expect(localizeError(error, () => Promise.reject(new Error('no state')))).resolves.toBe(error);
   });
 });
