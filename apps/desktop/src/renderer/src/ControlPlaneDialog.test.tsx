@@ -9,80 +9,36 @@ const state: ControlPlaneState = {
   controlPlanes: ['C:/planes/a', 'C:/planes/b'],
 };
 
+function render(dialogState: ControlPlaneState): string {
+  return renderWithMessages(
+    <ControlPlaneDialog open state={dialogState} onClose={() => undefined} onChanged={async () => undefined} />,
+    EN_MESSAGES,
+  );
+}
+
 describe('ControlPlaneDialog', () => {
-  it('lists every control plane and marks the current one', () => {
-    const html = renderWithMessages(
-      <ControlPlaneDialog
-        open
-        state={state}
-        onClose={() => undefined}
-        onChanged={async () => undefined}
-      />,
-      EN_MESSAGES,
-    );
+  it('lists every control plane, marks the current one and makes only other rows clickable', () => {
+    const html = render(state);
 
     expect(html).toContain('C:/planes/a');
     expect(html).toContain('C:/planes/b');
     expect(html).toContain(EN_MESSAGES['controlPlane.current']);
     expect(html).toContain(EN_MESSAGES['controlPlane.add']);
+    expect(html).toContain('role="button"');
+    expect(html).toContain('tabindex="0"');
+
+    // The active control plane alone must not be switchable again.
+    const activeOnly = render({ ...state, controlPlanes: ['C:/planes/a'] });
+    expect(activeOnly).not.toContain('role="button"');
+    expect(activeOnly).toContain('tabindex="-1"');
   });
 
-  it('explains the env override and disables switching', () => {
-    const html = renderWithMessages(
-      <ControlPlaneDialog
-        open
-        state={{ ...state, active: 'C:/env', activeSource: 'env' }}
-        onClose={() => undefined}
-        onChanged={async () => undefined}
-      />,
-      EN_MESSAGES,
-    );
+  it('explains the env override and keeps every row inert', () => {
+    const html = render({ ...state, active: 'C:/env', activeSource: 'env' });
 
     expect(html).toContain(EN_MESSAGES['controlPlane.envOverride']);
     expect(html).toContain('disabled');
-  });
-
-  it('makes non-current rows clickable and leaves active or env rows inert', () => {
-    const registryHtml = renderWithMessages(
-      <ControlPlaneDialog
-        open
-        state={state}
-        onClose={() => undefined}
-        onChanged={async () => undefined}
-      />,
-      EN_MESSAGES,
-    );
-
-    // C:/planes/b is not active, so its row exposes the clickable affordance.
-    expect(registryHtml).toContain('role="button"');
-    expect(registryHtml).toContain('tabindex="0"');
-
-    // The active control plane alone must not be switchable again.
-    const activeOnlyHtml = renderWithMessages(
-      <ControlPlaneDialog
-        open
-        state={{ ...state, controlPlanes: ['C:/planes/a'] }}
-        onClose={() => undefined}
-        onChanged={async () => undefined}
-      />,
-      EN_MESSAGES,
-    );
-
-    expect(activeOnlyHtml).not.toContain('role="button"');
-    expect(activeOnlyHtml).toContain('tabindex="-1"');
-
-    // SKILLINK_HOME fixes the active control plane, so rows stay inert.
-    const envHtml = renderWithMessages(
-      <ControlPlaneDialog
-        open
-        state={{ ...state, active: 'C:/env', activeSource: 'env' }}
-        onClose={() => undefined}
-        onChanged={async () => undefined}
-      />,
-      EN_MESSAGES,
-    );
-
-    expect(envHtml).not.toContain('role="button"');
-    expect(envHtml).not.toContain('tabindex="0"');
+    expect(html).not.toContain('role="button"');
+    expect(html).not.toContain('tabindex="0"');
   });
 });

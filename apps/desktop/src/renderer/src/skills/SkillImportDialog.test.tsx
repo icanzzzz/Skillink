@@ -5,7 +5,7 @@ import { SkillBatchCard } from './SkillBatchCard.js';
 import { SkillImportDialog } from './SkillImportDialog.js';
 
 describe('SkillImportDialog', () => {
-  it('renders the drop zone and the folder chooser', () => {
+  it('renders the drop zone and the folder chooser, with or without a dropped-path resolver', () => {
     const html = renderWithMessages(
       <SkillImportDialog open onClose={() => undefined} />,
       EN_MESSAGES,
@@ -14,6 +14,17 @@ describe('SkillImportDialog', () => {
     expect(html).toContain('Drop a folder here');
     expect(html).toContain('Choose folder');
     expect(html).toContain('class="drop-zone"');
+
+    const withResolver = renderWithMessages(
+      <SkillImportDialog
+        open
+        onClose={() => undefined}
+        onResolveDroppedPath={() => 'C:/Skills/demo'}
+      />,
+      EN_MESSAGES,
+    );
+
+    expect(withResolver).toContain('Drop a folder here');
   });
 
   it('keeps the manual path input inside a collapsed details element', () => {
@@ -27,19 +38,6 @@ describe('SkillImportDialog', () => {
     expect(html).toContain('class="manual-path"');
     expect(html.indexOf('Choose folder')).toBeLessThan(detailsIndex);
     expect(html).toContain('Enter path manually');
-  });
-
-  it('accepts a dropped-path resolver without crashing', () => {
-    const html = renderWithMessages(
-      <SkillImportDialog
-        open
-        onClose={() => undefined}
-        onResolveDroppedPath={() => 'C:/Skills/demo'}
-      />,
-      EN_MESSAGES,
-    );
-
-    expect(html).toContain('Drop a folder here');
   });
 
   it('shows already installed packages with their visible prefilled values', () => {

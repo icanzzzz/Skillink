@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type {
-  PackageFile,
-  SkillFile,
-  SkillVersion,
-} from '@skillink/shared';
+import type { PackageFile, SkillFile, SkillVersion } from '@skillink/shared';
 import {
   defaultRequested,
   packageOptions,
@@ -35,13 +31,18 @@ const packages: PackageFile = {
         '1.2.0': { skills: { a: '1.0.0', b: '1.0.0' }, packages: {} },
       },
     },
-    backend: {
-      versions: {
-        '0.1.0': { skills: { a: '1.0.0' }, packages: {} },
-      },
-    },
+    backend: { versions: { '0.1.0': { skills: { a: '1.0.0' }, packages: {} } } },
   },
 };
+
+function taggedSkill(latest: string): SkillFile {
+  return {
+    schemaVersion: 2,
+    skills: {
+      tagged: { tags: { latest }, versions: { '1.0.0': version(), '2.0.0': version() } },
+    },
+  };
+}
 
 describe('library options', () => {
   it('lists skill options sorted by name with descending versions', () => {
@@ -53,39 +54,19 @@ describe('library options', () => {
     expect(defaultRequested(options[0]!)).toBe('2.0.0');
   });
 
-  it('lists package options sorted by name', () => {
-    expect(packageOptions(packages).map((option) => option.name)).toEqual([
-      'backend',
-      'frontend',
-    ]);
+  it('lists package options with skill counts and suggests the next patch version', () => {
+    const options = packageOptions(packages);
+
+    expect(options.map((option) => option.name)).toEqual(['backend', 'frontend']);
+    expect((options[1] as PackageOption).skillCount['1.2.0']).toBe(2);
+    expect((options[1] as PackageOption).skillCount['1.0.0']).toBe(1);
+    expect(suggestVersionFor(packages, 'frontend')).toBe('1.2.1');
+    expect(suggestVersionFor(packages, 'missing')).toBe('1.0.0');
   });
 
-  it('prefers the latest tag when it points at an existing version', () => {
-    const source: SkillFile = {
-      schemaVersion: 2,
-      skills: {
-        tagged: {
-          tags: { latest: '1.0.0' },
-          versions: { '1.0.0': version(), '2.0.0': version() },
-        },
-      },
-    };
-
-    expect(skillOptions(source)[0]?.latestVersion).toBe('1.0.0');
-  });
-
-  it('ignores a latest tag pointing at a missing version', () => {
-    const source: SkillFile = {
-      schemaVersion: 2,
-      skills: {
-        tagged: {
-          tags: { latest: '9.9.9' },
-          versions: { '1.0.0': version(), '2.0.0': version() },
-        },
-      },
-    };
-
-    expect(skillOptions(source)[0]?.latestVersion).toBe('2.0.0');
+  it('prefers a valid latest tag and ignores a missing one', () => {
+    expect(skillOptions(taggedSkill('1.0.0'))[0]?.latestVersion).toBe('1.0.0');
+    expect(skillOptions(taggedSkill('9.9.9'))[0]?.latestVersion).toBe('2.0.0');
   });
 
   it('builds version choices with tags first when enabled', () => {
@@ -97,35 +78,12 @@ describe('library options', () => {
     };
 
     const withTags = versionChoices(option, true);
-    expect(withTags[0]).toEqual({
-      value: 'latest',
-      label: 'latest → 1.0.0',
-      kind: 'tag',
-    });
-    expect(withTags.map((choice) => choice.value)).toEqual([
-      'latest',
-      'stable',
-      '2.0.0',
-      '1.0.0',
-    ]);
-    expect(
-      withTags.filter((choice) => choice.kind === 'tag').map((choice) => choice.value),
-    ).not.toContain('broken');
+    expect(withTags[0]).toEqual({ value: 'latest', label: 'latest → 1.0.0', kind: 'tag' });
+    expect(withTags.map((choice) => choice.value)).toEqual(['latest', 'stable', '2.0.0', '1.0.0']);
+    expect(withTags.filter((choice) => choice.kind === 'tag').map((choice) => choice.value)).not.toContain('broken');
 
     const versionsOnly = versionChoices(option, false);
     expect(versionsOnly.some((choice) => choice.kind === 'tag')).toBe(false);
     expect(versionsOnly.map((choice) => choice.value)).toEqual(['2.0.0', '1.0.0']);
-  });
-
-  it('counts direct skills per package version', () => {
-    const option = packageOptions(packages)[1] as PackageOption;
-
-    expect(option.skillCount['1.2.0']).toBe(2);
-    expect(option.skillCount['1.0.0']).toBe(1);
-  });
-
-  it('suggests a next version per package', () => {
-    expect(suggestVersionFor(packages, 'frontend')).toBe('1.2.1');
-    expect(suggestVersionFor(packages, 'missing')).toBe('1.0.0');
   });
 });

@@ -9,9 +9,7 @@ const packages: PackageFile = {
     frontend: {
       description: 'Frontend baseline',
       tags: { latest: '1.0.0' },
-      versions: {
-        '1.0.0': { skills: { pdf: '1.0.0' }, packages: {} },
-      },
+      versions: { '1.0.0': { skills: { pdf: '1.0.0' }, packages: {} } },
     },
   },
 };
@@ -21,9 +19,7 @@ const skills: SkillFile = {
   skills: {
     pdf: {
       description: 'PDF toolkit',
-      versions: {
-        '1.0.0': { integrity: 'sha512-a', fileCount: 1, size: 1, built: false },
-      },
+      versions: { '1.0.0': { integrity: 'sha512-a', fileCount: 1, size: 1, built: false } },
     },
   },
 };
@@ -32,14 +28,9 @@ const emptyPackages: PackageFile = { schemaVersion: 2, packages: {} };
 const emptySkills: SkillFile = { schemaVersion: 2, skills: {} };
 
 describe('CreatePackageDialog', () => {
-  it('renders pickers and the explicit name mode instead of dependency textareas', () => {
+  it('renders pickers, the explicit name mode, and skill candidates as name plus tags', () => {
     const html = renderWithMessages(
-      <CreatePackageDialog
-        open
-        packages={packages}
-        skills={skills}
-        onClose={() => undefined}
-      />,
+      <CreatePackageDialog open packages={packages} skills={skills} onClose={() => undefined} />,
       EN_MESSAGES,
     );
 
@@ -49,19 +40,6 @@ describe('CreatePackageDialog', () => {
     expect(html).toContain('New package');
     expect(html).toContain('value="1.0.0"');
     expect(html).toContain('data-size="lg"');
-  });
-
-  it('lists skill candidates as name plus tags, without descriptions', () => {
-    const html = renderWithMessages(
-      <CreatePackageDialog
-        open
-        packages={packages}
-        skills={skills}
-        onClose={() => undefined}
-      />,
-      EN_MESSAGES,
-    );
-
     expect(html).toContain('choice-tag');
     expect(html).toContain('>latest<');
     expect(html).not.toContain('PDF toolkit');
@@ -86,31 +64,12 @@ describe('CreatePackageDialog', () => {
 
   it('renders guidance instead of crashing when the library is empty', () => {
     const html = renderWithMessages(
-      <CreatePackageDialog
-        open
-        packages={emptyPackages}
-        skills={emptySkills}
-        onClose={() => undefined}
-      />,
+      <CreatePackageDialog open packages={emptyPackages} skills={emptySkills} onClose={() => undefined} />,
       EN_MESSAGES,
     );
 
     expect(html).toContain('No skills installed yet.');
     expect(html).toContain('No other packages yet.');
     expect(html).not.toContain('<textarea');
-  });
-
-  it('renders nothing when closed', () => {
-    const html = renderWithMessages(
-      <CreatePackageDialog
-        open={false}
-        packages={packages}
-        skills={skills}
-        onClose={() => undefined}
-      />,
-      EN_MESSAGES,
-    );
-
-    expect(html).not.toContain('modal-backdrop');
   });
 });

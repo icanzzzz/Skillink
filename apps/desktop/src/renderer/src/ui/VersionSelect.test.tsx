@@ -9,36 +9,20 @@ const options: VersionChoice[] = [
   { value: '1.0.0', label: '1.0.0', kind: 'version' },
 ];
 
+function renderVersion(value: string): string {
+  return renderWithMessages(
+    <VersionSelect label="Version" name="frontend" options={options} value={value} onChange={() => {}} />,
+    EN_MESSAGES,
+  );
+}
+
 describe('VersionSelect', () => {
-  it('renders tag and exact version labels', () => {
-    const html = renderWithMessages(
-      <VersionSelect
-        label="Version"
-        name="frontend"
-        options={options}
-        value="1.0.0"
-        onChange={() => {}}
-      />,
-      EN_MESSAGES,
-    );
+  it('renders tag and exact version labels and adds an option for an unknown value', () => {
+    const html = renderVersion('1.0.0');
 
     expect(html).toContain('latest → 1.0.0');
     expect(html).toMatch(/value="1\.0\.0"[^>]*>1\.0\.0<\/option>/);
     expect(html).toContain('aria-label="Version: frontend"');
-  });
-
-  it('adds an option for a value outside the list', () => {
-    const html = renderWithMessages(
-      <VersionSelect
-        label="Version"
-        name="frontend"
-        options={options}
-        value="9.9.9"
-        onChange={() => {}}
-      />,
-      EN_MESSAGES,
-    );
-
-    expect(html).toMatch(/value="9\.9\.9"[^>]*>9\.9\.9<\/option>/);
+    expect(renderVersion('9.9.9')).toMatch(/value="9\.9\.9"[^>]*>9\.9\.9<\/option>/);
   });
 });
