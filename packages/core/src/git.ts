@@ -43,12 +43,46 @@ export function gitRepoDir(paths: SkillinkPaths, repo: GitRepo): string {
   return repo === 'control' ? paths.home : paths.libraryDir;
 }
 
+/**
+ * Environment variables that redirect git to a different repository, index, or
+ * object store. A caller's shell (or an enclosing git invocation) can set these,
+ * which would silently point Skillink's commits at an unrelated repo, so they
+ * are stripped before every git call.
+ */
+const GIT_LOCATION_ENV_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_NAMESPACE',
+  'GIT_PREFIX',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+] as const;
+
+/** Fixed identity for every Skillink commit, regardless of the caller's env. */
+const SKILLINK_GIT_IDENTITY: NodeJS.ProcessEnv = {
+  GIT_AUTHOR_NAME: 'Skillink',
+  GIT_AUTHOR_EMAIL: 'skillink@local',
+  GIT_COMMITTER_NAME: 'Skillink',
+  GIT_COMMITTER_EMAIL: 'skillink@local',
+};
+
 function gitEnv(): NodeJS.ProcessEnv {
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...SKILLINK_GIT_IDENTITY,
     GIT_TERMINAL_PROMPT: '0',
     GIT_PAGER: 'cat',
   };
+
+  for (const name of GIT_LOCATION_ENV_VARS) {
+    delete env[name];
+  }
+
+  return env;
 }
 
 function isExecError(
@@ -323,6 +357,12 @@ export async function gitCommit(
     'user.email=skillink@local',
     '-c',
     'commit.gpgsign=false',
+    // `--no-verify` only skips pre-commit and commit-msg hooks; a
+    // prepare-commit-msg hook (or a globally configured hooks path such as
+    // husky's) still runs and can rewrite the message. Disabling the hooks
+    // path as well keeps Skillink's audit trail byte-for-byte intact.
+    '-c',
+    'core.hooksPath=',
     'commit',
     '--no-verify',
     ...(options.allowEmpty ? ['--allow-empty'] : []),

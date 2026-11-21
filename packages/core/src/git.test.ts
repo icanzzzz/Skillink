@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +8,12 @@ import { tempDir } from '@test-support';
 import { ensureControlRepo, ensureSkillsRepo, gitAddAll, gitCheckoutPaths, gitCommit, gitHead, gitLog, gitPathHistory, gitResolveCommit, gitShowFile, gitShowJson, gitStagedFiles, gitStatus, isGitAvailable } from './git.js';
 
 const execFileAsync = promisify(execFile);
+
+/** Runs git directly (bypassing the module) and returns trimmed stdout. */
+async function gitOutput(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd });
+  return stdout.trim();
+}
 
 describe.skipIf(!(await isGitAvailable()))('git module', () => {
   it('bootstraps both repos with ignore and attribute files and preserves existing entries', async () => {
@@ -83,5 +89,83 @@ describe.skipIf(!(await isGitAvailable()))('git module', () => {
     const commit = await gitCommit(paths, 'skills', 'skillink(skills): add pdf');
     expect(await gitPathHistory(paths, 'skills', 'pdf/1.0.0')).toBe(commit);
     expect(await gitPathHistory(paths, 'skills', 'unknown/1.0.0')).toBeUndefined();
+  });
+
+  it('keeps the Skillink identity when GIT_AUTHOR_* is hostile', async () => {
+    const paths = getSkillinkPaths(await tempDir('skillink-git-'));
+    await ensureControlRepo(paths);
+    await writeFile(paths.routeFile, '{}', 'utf8');
+    await gitAddAll(paths, 'control');
+
+    const savedName = process.env.GIT_AUTHOR_NAME;
+    const savedEmail = process.env.GIT_AUTHOR_EMAIL;
+    process.env.GIT_AUTHOR_NAME = 'Hook Bot';
+    process.env.GIT_AUTHOR_EMAIL = 'hook@example.com';
+    try {
+      await gitCommit(paths, 'control', 'skillink(init): hostile identity env');
+    } finally {
+      if (savedName === undefined) delete process.env.GIT_AUTHOR_NAME;
+      else process.env.GIT_AUTHOR_NAME = savedName;
+      if (savedEmail === undefined) delete process.env.GIT_AUTHOR_EMAIL;
+      else process.env.GIT_AUTHOR_EMAIL = savedEmail;
+    }
+
+    expect(
+      await gitOutput(paths.home, ['log', '-1', '--pretty=%an <%ae>|%cn <%ce>']),
+    ).toBe('Skillink <skillink@local>|Skillink <skillink@local>');
+  });
+
+  it('ignores inherited GIT_DIR and GIT_INDEX_FILE pointers', async () => {
+    const paths = getSkillinkPaths(await tempDir('skillink-git-'));
+    await ensureControlRepo(paths);
+    await writeFile(paths.routeFile, '{"schemaVersion":2,"targets":[]}', 'utf8');
+    await gitAddAll(paths, 'control');
+    const first = await gitCommit(paths, 'control', 'skillink(init): control');
+
+    const decoyHome = await tempDir('skillink-git-decoy-');
+    await execFileAsync('git', ['init'], { cwd: decoyHome });
+
+    await writeFile(paths.routeFile, '{"schemaVersion":2,"targets":[1]}', 'utf8');
+    await gitAddAll(paths, 'control');
+
+    const savedDir = process.env.GIT_DIR;
+    const savedIndex = process.env.GIT_INDEX_FILE;
+    process.env.GIT_DIR = path.join(decoyHome, '.git');
+    process.env.GIT_INDEX_FILE = path.join(decoyHome, '.git', 'index');
+    let head: string;
+    try {
+      head = await gitCommit(paths, 'control', 'skillink(init): after pointer hijack');
+    } finally {
+      if (savedDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = savedDir;
+      if (savedIndex === undefined) delete process.env.GIT_INDEX_FILE;
+      else process.env.GIT_INDEX_FILE = savedIndex;
+    }
+
+    expect(await gitOutput(paths.home, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(head).not.toBe(first);
+    await expect(
+      execFileAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: decoyHome }),
+    ).rejects.toThrow();
+  });
+
+  it('does not let prepare-commit-msg hooks rewrite the message', async () => {
+    const paths = getSkillinkPaths(await tempDir('skillink-git-'));
+    await ensureControlRepo(paths);
+    await writeFile(paths.routeFile, '{}', 'utf8');
+
+    const hookPath = path.join(paths.home, '.git', 'hooks', 'prepare-commit-msg');
+    await mkdir(path.dirname(hookPath), { recursive: true });
+    await writeFile(hookPath, '#!/bin/sh\nprintf \'HIJACKED\\n\' >> "$1"\n', 'utf8');
+    // Executable bit is a no-op on Windows; ignore failures there.
+    await chmod(hookPath, 0o755).catch(() => undefined);
+
+    await gitAddAll(paths, 'control');
+    const message = 'skillink(init): hooks cannot rewrite this';
+    await gitCommit(paths, 'control', message);
+
+    const body = await gitOutput(paths.home, ['log', '-1', '--pretty=%B']);
+    expect(body).not.toContain('HIJACKED');
+    expect(body).toBe(message);
   });
 });
