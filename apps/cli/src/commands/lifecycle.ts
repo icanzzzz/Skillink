@@ -6,6 +6,7 @@ import {
   gc,
   gitLog,
   isGitAvailable,
+  readRouteFile,
   rollbackTo,
   status,
 } from '@skillink/core';
@@ -228,6 +229,16 @@ export function registerLifecycleCommands(
       .option('--target <id>', 'Only inspect one target'),
   ).action(async (options: { target?: string; json?: boolean }) => {
     const paths = await runtime.ensureHome();
+    if (options.target) {
+      const route = await readRouteFile(paths);
+      if (!route.targets.some((target) => target.id === options.target)) {
+        throw new SkillinkError(
+          'TARGET_NOT_FOUND',
+          `Target "${options.target}" does not exist.`,
+          { targetId: options.target },
+        );
+      }
+    }
     const report = await status({ paths, targetId: options.target });
 
     if (options.json) {

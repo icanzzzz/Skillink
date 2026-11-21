@@ -87,7 +87,7 @@ export async function runCli(
   } catch (error) {
     if (error instanceof CommanderError) {
       if (
-        error.code === 'commander.helpDisplayed' ||
+        error.code.startsWith('commander.help') ||
         error.code === 'commander.version'
       ) {
         return 0;
@@ -95,7 +95,7 @@ export async function runCli(
       if (jsonMode) {
         printJsonError(context, 'CLI_USAGE', error.message);
       }
-      return error.exitCode || 1;
+      return error.exitCode ?? 1;
     }
 
     if (isSkillinkError(error)) {

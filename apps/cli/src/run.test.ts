@@ -24,6 +24,18 @@ describe('CLI command layer', () => {
     await expect(stat(runtime.paths().routeFile)).resolves.toBeDefined();
   });
 
+  it('treats help subcommand output as success', async () => {
+    const ctx = cliContext();
+    expect(await runCli(['help', 'apply'], ctx)).toBe(0);
+    expect(ctx.out.join('\n')).toContain('Usage');
+    expect(ctx.err.join('\n')).toBe('');
+
+    const jsonCtx = cliContext();
+    expect(await runCli(['help', 'apply', '--json'], jsonCtx)).toBe(0);
+    expect(jsonCtx.out.join('\n')).toContain('Usage');
+    expect(jsonCtx.err.join('\n')).toBe('');
+  });
+
   it('keeps the historical command order in help output', async () => {
     const ctx = cliContext();
 

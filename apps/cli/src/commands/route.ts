@@ -5,6 +5,7 @@ import {
   removeRouteEntry,
   setPackageEnabled,
 } from '@skillink/core';
+import { SkillinkError } from '@skillink/shared';
 import { addCommonOptions, printJson } from '../cli-context.js';
 import type { CommandRuntime } from '../command-runtime.js';
 import { parseSpec } from '../specs.js';
@@ -158,12 +159,20 @@ export function registerRouteCommands(
           `${targetId}/${name}`,
           async () => {
             await runtime.ensureHome();
-            return removeRouteEntry({
+            const removed = await removeRouteEntry({
               paths,
               targetId,
               name,
               force: options.force,
             });
+            if (!removed) {
+              throw new SkillinkError(
+                'PACKAGE_NOT_FOUND',
+                `Package "${name}" is not assigned to target "${targetId}".`,
+                { targetId, packageName: name },
+              );
+            }
+            return removed;
           },
         );
         if (options.json) {

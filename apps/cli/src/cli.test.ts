@@ -377,6 +377,58 @@ describe.skipIf(!gitReady)('CLI', () => {
     expect(routeFile.targets[0]!.packages.new).toBeUndefined();
   });
 
+  it('fails route remove when the assignment does not exist', async () => {
+    const { ctx } = await seedProject('skillink-cli-remove-missing-');
+    const run = runner(ctx);
+
+    expect(await run(['route', 'remove', 'project-a', 'ghost'])).toBe(1);
+    expect(ctx.err.join('\n')).toContain('PACKAGE_NOT_FOUND');
+
+    ctx.out.length = 0;
+    ctx.err.length = 0;
+    expect(await run(['route', 'remove', 'project-a', 'ghost', '--json'])).toBe(1);
+    expect(JSON.parse(ctx.err.join('\n'))).toMatchObject({
+      ok: false,
+      error: {
+        code: 'PACKAGE_NOT_FOUND',
+        message: 'Package "ghost" is not assigned to target "project-a".',
+        details: { targetId: 'project-a', packageName: 'ghost' },
+      },
+    });
+    expect(ctx.out.join('\n')).toBe('');
+
+    ctx.out.length = 0;
+    ctx.err.length = 0;
+    expect(await run(['route', 'remove', 'project-a', 'demo', '--json'])).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toBe(true);
+    expect(ctx.err.join('\n')).toBe('');
+  });
+
+  it('rejects status for an unknown target id', async () => {
+    const { ctx } = await seedProject('skillink-cli-status-target-');
+    const run = runner(ctx);
+    await run(['apply']);
+
+    ctx.out.length = 0;
+    ctx.err.length = 0;
+    expect(await run(['status', '--target', 'nope', '--json'])).toBe(1);
+    expect(JSON.parse(ctx.err.join('\n'))).toMatchObject({
+      ok: false,
+      error: {
+        code: 'TARGET_NOT_FOUND',
+        message: 'Target "nope" does not exist.',
+        details: { targetId: 'nope' },
+      },
+    });
+    expect(ctx.out.join('\n')).toBe('');
+
+    ctx.out.length = 0;
+    ctx.err.length = 0;
+    expect(await run(['status', '--target', 'project-a', '--json'])).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toMatchObject({ healthy: true });
+    expect(ctx.err.join('\n')).toBe('');
+  });
+
   it('tags and removes skill and package versions', async () => {
     const home = await tempDir('skillink-cli-');
     const source = await makeSkillSource();
