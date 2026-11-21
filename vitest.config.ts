@@ -17,6 +17,9 @@ export default defineConfig({
     environment: 'node',
     setupFiles: ['test/support/setup.ts'],
     include: ['packages/**/*.test.ts', 'apps/**/*.test.ts', 'apps/**/*.test.tsx'],
-    testTimeout: 20_000,
+    // CLI and git integration tests spawn real `git` processes per command and
+    // routinely need 5-15s each on Windows; under parallel load the old 20s cap
+    // produced spurious timeouts, which hid real failures behind flaky red runs.
+    testTimeout: 60_000,
   },
 });
