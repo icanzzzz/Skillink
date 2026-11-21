@@ -174,7 +174,7 @@ Skillink 不再隐式使用 `~/.agents/skillink`。当前控制面按以下顺�
 
 - **自动提交**：成功且有数据变化的写命令会自动提交。`skill add` / `skill remove` / `gc --apply` 会先提交 skills 仓库，再提交控制面；`skill tag`、package、target、route、locale 只提交控制面。
 - **不提交**：读命令、`apply`、`package check`、`gc` 默认 dry-run 都不产生提交；无变化的命令不会产生空提交。
-- **提交身份**：固定使用 `Skillink <skillink@local>`，并通过 `--no-verify` 跳过用户 hooks。
+- **提交身份**：固定使用 `Skillink <skillink@local>`；每次 git 调用前清除 `GIT_DIR` 等定位类环境变量，提交时带 `-c core.hooksPath=` 与 `--no-verify`，不运行用户 hooks。
 - **提交信息**：`skillink(<scope>): <action> <summary>`，body 包含 `Command:` 和变更文件列表。例如：
 
   ```text
@@ -266,7 +266,11 @@ skillink control-plane use <path> [--json]
 # 如果检测到 v1 的 skills.json，会自动执行全有或全无的 v1 -> v2 迁移。
 skillink init [--json]
 
-# 单独把 v1 skills.json 迁移为 v2 的 skill.json + package.json；没有 v1 数据时直接返回。
+# 单独把 v1 skills.json 迁移为 v2 的 skill.json + package.json。
+# 没有 v1 数据时不迁移任何内容：人类可读输出为 "No v1 skills.json found."；
+# --json 时输出 {ok:true,migrated:false,...}。
+# 但 migrate 仍是写命令：会先确保控制面目录、三个配置（route/package/skill）和两个 git 仓库存在，
+# 空控制面上因此会先产生 baseline 提交（等同 init 的初始化部分；不写 settings.json、不登记清单）。
 skillink migrate [--json]
 
 # 只读快照：一次性输出 skills、packages、route、status、doctor、targetSkills。
@@ -305,7 +309,8 @@ skillink skill ls [--json]
 skillink skill tag <skill@version> <tag> [--json]
 
 # 删除未被引用的 skill 版本，内容直接删除。
-# 如果版本仍被标签或 route 解析出的 package 图引用，会报 VERSION_IN_USE。
+# 如果版本仍被标签引用，或被 route 中已分配 package 的传递闭包引用，会报 VERSION_IN_USE；
+# 仅被未分配 target 的 package 引用时允许删除，之后 doctor 会把该 package 报为 SKILL_NOT_FOUND。
 skillink skill remove <skill@version> [--json]
 ```
 
@@ -514,9 +519,10 @@ pnpm package:win
 `package:win` 会先构建 CLI，再构建桌面端，最后生成：
 
 ```text
-apps/desktop/release/Skillink Setup 1.0.0.exe   # NSIS 安装包
-apps/desktop/release/Skillink 1.0.0.exe         # portable
-apps/desktop/release/win-unpacked/              # 未压缩目录
+apps/desktop/release/Skillink Setup 1.0.0.exe            # NSIS 安装包
+apps/desktop/release/Skillink Setup 1.0.0.exe.blockmap   # 安装包分块校验文件（差分更新用）
+apps/desktop/release/Skillink 1.0.0.exe                  # portable
+apps/desktop/release/win-unpacked/                       # 未压缩目录
 ```
 
 安装包里同时包含两个入口：

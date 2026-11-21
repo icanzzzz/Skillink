@@ -5,7 +5,7 @@ Skillink 的 GUI 界面、错误提示和 Doctor 诊断支持通过本地 JSON �
 ## 存储位置
 
 ```text
-<当前控制面>\                          # 例如 %USERPROFILE%\.agents\skillink 或 ~/.agents/skillink
+<home>\                                 # 控制面目录；由 SKILLINK_HOME 或控制面清单的当前项解析，没有隐式默认路径
 ├─ settings.json                       # { "schemaVersion": 1, "locale": "zh-CN" }
 ├─ locales\
 │  ├─ zh-cn.json

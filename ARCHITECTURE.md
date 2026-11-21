@@ -692,7 +692,7 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 
 ### 6.8 删除口径
 
-- `skill remove`：拒绝删除被 route 传递闭包引用或被 tag 保留的版本；仅被未引用 package 引用时允许，doctor 报悬空；
+- `skill remove`：拒绝删除被 tag 保留或被 route 中已分配 package 的传递闭包引用的版本，命中返回 `VERSION_IN_USE`；仅被未分配 target 的 package 版本引用时允许删除，之后 `doctor` 把该 package 报为悬空（`SKILL_NOT_FOUND`）；
 - `package remove`：拒绝删除被任一 route（含 disabled）或其他 package 版本引用的版本；
 - `route remove`：默认校验剩余 target 仍可解析；`--force` 可删除损坏配置；成功后清理不再需要的 target 投影；
 - `package tag` / `skill tag`：只允许指向已存在版本；
@@ -741,6 +741,7 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 | `skill tag` | 是 | 否 |
 | `package create/tag/remove` | 是 | 否 |
 | `target add/remove/enable/disable` | 是 | 否 |
+| `target mode` | 是 | 否 |
 | `route add/remove/enable/disable` | 是 | 否 |
 | `gc --apply` | 是 | 是 |
 | `locale install/remove` | 是（locales） | 否 |
@@ -754,7 +755,7 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 - 内容变更时先提交 skills，再提交控制面；skills 提交失败则不提交控制面；
 - 写命令开始前要求控制面受管路径干净，否则返回 `GIT_DIRTY`，错误包含 home、路径和 `git -C` 提示；
 - 所有写命令在 home 级锁 `<home>/.skillink.lock` 内执行，锁覆盖命令与提交；
-- 提交使用 `git -c user.name=Skillink -c user.email=skillink@local commit --no-verify`，不依赖用户全局身份，不触发 hooks。
+- 提交使用固定身份 `Skillink <skillink@local>`（`-c user.name` / `-c user.email`，并注入 `GIT_AUTHOR_*` / `GIT_COMMITTER_*`），不依赖用户全局身份；每次 git 调用前删除 `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE` 等定位类环境变量；提交还带 `-c commit.gpgsign=false`、`-c core.hooksPath=` 与 `--no-verify`，不运行任何 hooks。
 
 commit message：
 
@@ -834,9 +835,10 @@ gc
 history
 rollback
 env
+locale list|install|use|remove
 ```
 
-默认仍是人类可读文本。成功时 stdout 输出该命令的结果对象；失败时如果带 `--json`，stderr 输出单个结构化错误：
+默认仍是人类可读文本。成功时 stdout 输出该命令的结果：多数命令是结果对象（例如 `init` 的 `{"ok":true,...}`、各 `list` 输出的配置或状态对象），例外是 `history` 输出 commit 数组、`target list` 输出 target 数组、`skill tag` / `skill remove` 只输出 `{"ok":true}`、`route remove` 输出布尔 `true`（未命中已改为 `PACKAGE_NOT_FOUND` 错误）。失败时如果带 `--json`，stderr 输出单个结构化错误：
 
 ```json
 {"ok":false,"error":{"code":"SKILL_MD_REQUIRED","message":"...","details":{}}}
@@ -938,6 +940,7 @@ Windows 安装包由 `pnpm package:win` 生成：
 ```text
 apps/desktop/release/
 ├─ Skillink Setup 1.0.0.exe     # NSIS 安装包
+├─ Skillink Setup 1.0.0.exe.blockmap  # 安装包分块校验文件（差分更新用）
 ├─ Skillink 1.0.0.exe           # portable
 └─ win-unpacked/
    ├─ Skillink.exe              # GUI 入口
@@ -1053,7 +1056,7 @@ MVP 不依赖数据库；所有状态从三个数据配置、`skills/` 内容和
 
 ## 10. 测试策略
 
-当前验证（2026-11-13）：87 个测试文件、663 个测试；`npx tsc -p tsconfig.json --noEmit` 与 `electron-vite build` 通过。依赖真实 junction/symlink 与特殊权限的 34 个用例在受限沙箱下失败，属环境限制而非实现缺陷。
+当前验证（2026-11-13）：87 个测试文件、约 610 个用例（以 `pnpm test` 实测为准）；`npx tsc -p tsconfig.json --noEmit` 与 `electron-vite build` 通过。依赖真实 junction/symlink 与特殊权限的 34 个用例在受限沙箱下失败，属环境限制而非实现缺陷。
 
 | 层级 | 内容 |
 |---|---|
@@ -1163,7 +1166,7 @@ MVP 不依赖数据库；所有状态从三个数据配置、`skills/` 内容和
 
 ### 11.1 当前实现验证
 
-- `pnpm test`：87 个测试文件、663 个测试（2026-11-13）；其中 34 个依赖 junction/symlink 与特殊权限的用例需在允许创建链接的机器上运行；
+- `pnpm test`：87 个测试文件、约 610 个用例（以实测为准；2026-11-13 记录）；其中 34 个依赖 junction/symlink 与特殊权限的用例需在允许创建链接的机器上运行；
 - `pnpm typecheck`：通过；
 - `pnpm build`：CLI 与 Electron 桌面端构建成功；
 - 真实 CLI E2E：skill 安装、package 创建、target/route、apply、status/doctor、冲突修复、gc dry-run 均跑通；
