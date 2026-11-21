@@ -14,7 +14,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     rename: async (from: string, to: string) => {
-      if (state.failWritePath && to === state.failWritePath) {
+      // Only the final placement of a staged temp file fails: moving an existing
+      // file aside must keep working so a failed replace can restore it.
+      if (state.failWritePath && to === state.failWritePath && from.endsWith('.tmp')) {
         throw Object.assign(new Error('EACCES: simulated write failure'), { code: 'EACCES' });
       }
       return actual.rename(from, to);
@@ -55,7 +57,7 @@ describe('gc failure handling', () => {
     const contentDir = path.join(paths.libraryDir, 'demo', '1.0.0');
 
     state.failWritePath = paths.skillFile;
-    await expect(gc(paths, { dryRun: false, maxAgeDays: 0 })).rejects.toThrow(/failed to write/i);
+    await expect(gc(paths, { dryRun: false, maxAgeDays: 0 })).rejects.toThrow(/failed to replace/i);
     state.failWritePath = '';
 
     await expect(readFile(path.join(contentDir, 'file.txt'), 'utf8')).rejects.toMatchObject({

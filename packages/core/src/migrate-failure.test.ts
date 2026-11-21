@@ -11,7 +11,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     rename: async (from: string, to: string) => {
-      if (state.failWritePath && to === state.failWritePath) {
+      // Only the final placement of a staged temp file fails: moving an existing
+      // file aside must keep working so a failed replace can restore it.
+      if (state.failWritePath && to === state.failWritePath && from.endsWith('.tmp')) {
         throw Object.assign(new Error('EACCES: simulated write failure'), { code: 'EACCES' });
       }
       return actual.rename(from, to);
@@ -74,7 +76,7 @@ describe('migration failure handling', () => {
     const { paths, legacySkills, legacyRoute } = await setup();
     state.failWritePath = paths.packageFile;
 
-    await expect(migrateV1ToV2(paths)).rejects.toThrow(/failed to write/i);
+    await expect(migrateV1ToV2(paths)).rejects.toThrow(/failed to replace/i);
 
     expect(await readFile(paths.skillsFile, 'utf8')).toBe(legacySkills);
     expect(await readFile(paths.routeFile, 'utf8')).toBe(legacyRoute);

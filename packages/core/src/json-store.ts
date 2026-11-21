@@ -75,6 +75,21 @@ export async function readJsonFile<T>(
   }
 }
 
+/**
+ * Error codes that mean "the target path already exists / is in the way", where
+ * a plain rename cannot replace it (typical on Windows). Only these trigger the
+ * move-aside fallback; the original file is never deleted.
+ */
+const REPLACE_FALLBACK_CODES = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function removeQuietly(targetPath: string): Promise<void> {
+  await withFsRetry(() => rm(targetPath, { force: true })).catch(() => undefined);
+}
+
 export async function writeJsonAtomic<T>(
   filePath: string,
   value: T,
@@ -88,52 +103,96 @@ export async function writeJsonAtomic<T>(
     `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`,
   );
 
-  await mkdir(directory, { recursive: true });
+  try {
+    await withFsRetry(() => mkdir(directory, { recursive: true }));
+  } catch (error) {
+    throw new SkillinkError(
+      'IO_ERROR',
+      `Failed to create directory ${directory}: ${errorMessage(error)}`,
+      { dirPath: directory },
+      { cause: error },
+    );
+  }
 
   try {
     await withFsRetry(() => writeFile(tempPath, text, 'utf8'));
-    await withFsRetry(() => rename(tempPath, filePath));
   } catch (error) {
-    if (
-      isNodeError(error) &&
-      (error.code === 'EEXIST' || error.code === 'EPERM')
-    ) {
-      const backup = await readFile(filePath).catch(() => undefined);
-      try {
-        await withFsRetry(() => rm(filePath, { force: true }));
-        await withFsRetry(() => rename(tempPath, filePath));
-        return;
-      } catch (fallbackError) {
-        if (backup) {
-          await withFsRetry(() => writeFile(filePath, backup)).catch(
-            () => undefined,
-          );
-        }
-        await withFsRetry(() => rm(tempPath, { force: true })).catch(
-          () => undefined,
-        );
-        throw new SkillinkError(
-          'IO_ERROR',
-          `Failed to replace ${filePath}: ${
-            fallbackError instanceof Error
-              ? fallbackError.message
-              : String(fallbackError)
-          }`,
-          {
-            filePath,
-            backupRestored: backup !== undefined,
-          },
-          { cause: fallbackError },
-        );
-      }
-    }
-
-    await withFsRetry(() => rm(tempPath, { force: true })).catch(() => undefined);
+    await removeQuietly(tempPath);
     throw new SkillinkError(
       'IO_ERROR',
-      `Failed to write ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
-      { filePath },
+      `Failed to write ${filePath}: ${errorMessage(error)}`,
+      { filePath, tempPath },
       { cause: error },
     );
+  }
+
+  try {
+    await withFsRetry(() => rename(tempPath, filePath));
+    return;
+  } catch (error) {
+    if (!isNodeError(error) || !REPLACE_FALLBACK_CODES.has(error.code ?? '')) {
+      await removeQuietly(tempPath);
+      throw new SkillinkError(
+        'IO_ERROR',
+        `Failed to replace ${filePath}: ${errorMessage(error)}`,
+        { filePath, tempPath },
+        { cause: error },
+      );
+    }
+  }
+
+  // The in-place replace was refused: move the original aside first so that a
+  // failed second rename can never destroy it. A random suffix avoids clashing
+  // with files the user (or an older run) may have left behind.
+  const backupPath = path.join(
+    directory,
+    `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.bak`,
+  );
+
+  let movedAside = false;
+  try {
+    await withFsRetry(() => rename(filePath, backupPath));
+    movedAside = true;
+  } catch (error) {
+    if (!(isNodeError(error) && error.code === 'ENOENT')) {
+      await removeQuietly(tempPath);
+      throw new SkillinkError(
+        'IO_ERROR',
+        `Failed to replace ${filePath}: ${errorMessage(error)}`,
+        {
+          filePath,
+          tempPath,
+          backupPath,
+          movedAside: false,
+          restored: false,
+          originalIntact: true,
+        },
+        { cause: error },
+      );
+    }
+    // Nothing existed at filePath, so there is nothing to preserve.
+  }
+
+  try {
+    await withFsRetry(() => rename(tempPath, filePath));
+  } catch (error) {
+    let restored = false;
+    if (movedAside) {
+      restored = await withFsRetry(() => rename(backupPath, filePath)).then(
+        () => true,
+        () => false,
+      );
+    }
+    await removeQuietly(tempPath);
+    throw new SkillinkError(
+      'IO_ERROR',
+      `Failed to replace ${filePath}: ${errorMessage(error)}`,
+      { filePath, tempPath, backupPath, movedAside, restored },
+      { cause: error },
+    );
+  }
+
+  if (movedAside) {
+    await removeQuietly(backupPath);
   }
 }
