@@ -5,17 +5,13 @@ import {
   SkillinkError,
   assertSafeVersion,
   getSkillDir,
+  type PackageFile,
   type SkillFile,
   type SkillVersion,
   type SkillinkPaths,
 } from '@skillink/shared';
 import { writeJsonAtomic } from './json-store.js';
-import {
-  readPackageConfig,
-  readRouteConfig,
-  readSkillConfig,
-} from './config-store.js';
-import { collectPackageSkillRefs } from './package-graph.js';
+import { readPackageConfig, readSkillConfig } from './config-store.js';
 import { withFsRetry } from './fs-retry.js';
 import { assertSafePackageName } from './package-name.js';
 import { isNodeError } from './node-error.js';
@@ -233,6 +229,34 @@ export async function setSkillTag(
   await writeSkillFile(paths, file);
 }
 
+/**
+ * Lists every `package@version` whose declared skills include `name@version`.
+ * Scans the whole package file rather than a route-derived closure so that a
+ * package version that is not assigned to any target still blocks removal.
+ */
+function listSkillReverseReferences(
+  file: PackageFile,
+  name: string,
+  version: string,
+): string[] {
+  const references: string[] = [];
+
+  for (const [packageName, packageEntry] of Object.entries(file.packages)) {
+    for (const [packageVersion, versionEntry] of Object.entries(
+      packageEntry.versions,
+    )) {
+      if (
+        Object.hasOwn(versionEntry.skills, name) &&
+        versionEntry.skills[name] === version
+      ) {
+        references.push(`${packageName}@${packageVersion}`);
+      }
+    }
+  }
+
+  return references.sort();
+}
+
 export async function removeSkillVersion(
   paths: SkillinkPaths,
   name: string,
@@ -269,26 +293,14 @@ export async function removeSkillVersion(
     );
   }
 
-  const [route, packages] = await Promise.all([
-    readRouteConfig(paths),
-    readPackageConfig(paths),
-  ]);
-  const roots = route.targets.flatMap((target) =>
-    Object.entries(target.packages).map(([packageName, lock]) => ({
-      name: packageName,
-      version: lock.resolved,
-    })),
-  );
-
-  if (roots.length > 0) {
-    const referenced = collectPackageSkillRefs(packages, roots);
-    if (referenced.has(`${safeName}@${safeVersion}`)) {
-      throw new SkillinkError(
-        'VERSION_IN_USE',
-        `Version ${safeName}@${safeVersion} is still referenced by a route package.`,
-        { name: safeName, version: safeVersion },
-      );
-    }
+  const packages = await readPackageConfig(paths);
+  const references = listSkillReverseReferences(packages, safeName, safeVersion);
+  if (references.length > 0) {
+    throw new SkillinkError(
+      'VERSION_IN_USE',
+      `Skill version ${safeName}@${safeVersion} is still referenced by package ${references.join(', ')}.`,
+      { name: safeName, version: safeVersion, references },
+    );
   }
 
   const versionDir = getSkillDir(paths, safeName, safeVersion);

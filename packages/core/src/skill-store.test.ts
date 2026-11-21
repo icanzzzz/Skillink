@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -15,6 +15,7 @@ import {
   upsertSkillVersion,
   writeSkillFile,
 } from './skill-store.js';
+import { removePackageVersion } from './package-store.js';
 
 async function setup(): Promise<SkillinkPaths> {
   return getSkillinkPaths(path.join(await tempDir('skillink-skill-store-'), 'home'));
@@ -172,13 +173,62 @@ describe('removeSkillVersion', () => {
     },
   );
 
-  it('allows removing a version referenced only by an unused package', async () => {
+  it('refuses to remove a version referenced by a package that no route target uses', async () => {
     const paths = await setup();
     await upsertDemo(paths);
+    const dir = await seedVersionDir(paths, '1.0.0');
+    await writeJsonFile(paths.packageFile, packageWithSkills({ demo: '1.0.0' }));
+    const skillFileBefore = await readFile(paths.skillFile, 'utf8');
+
+    await expect(removeSkillVersion(paths, 'demo', '1.0.0')).rejects.toMatchObject({
+      code: 'VERSION_IN_USE',
+      message: 'Skill version demo@1.0.0 is still referenced by package frontend@1.0.0.',
+      details: { name: 'demo', version: '1.0.0', references: ['frontend@1.0.0'] },
+    });
+
+    expect(await pathExists(dir)).toBe(true);
+    expect(await readFile(paths.skillFile, 'utf8')).toBe(skillFileBefore);
+    expect((await readSkillFile(paths)).skills.demo?.versions['1.0.0']).toBeDefined();
+  });
+
+  it('lists every referencing package version in sorted order', async () => {
+    const paths = await setup();
+    await upsertDemo(paths);
+    await seedVersionDir(paths, '1.0.0');
+    await writeJsonFile(paths.packageFile, {
+      schemaVersion: 2,
+      packages: {
+        zeta: { versions: { '2.0.0': { packages: {}, skills: { demo: '1.0.0' } } } },
+        alpha: {
+          versions: {
+            '1.0.0': { packages: {}, skills: { demo: '1.0.0' } },
+            '1.1.0': { packages: {}, skills: { demo: '1.0.0' } },
+          },
+        },
+      },
+    });
+
+    await expect(removeSkillVersion(paths, 'demo', '1.0.0')).rejects.toMatchObject({
+      message:
+        'Skill version demo@1.0.0 is still referenced by package alpha@1.0.0, alpha@1.1.0, zeta@2.0.0.',
+      details: { references: ['alpha@1.0.0', 'alpha@1.1.0', 'zeta@2.0.0'] },
+    });
+  });
+
+  it('allows removal after the referencing package version is deleted', async () => {
+    const paths = await setup();
+    await upsertDemo(paths);
+    const dir = await seedVersionDir(paths, '1.0.0');
     await writeJsonFile(paths.packageFile, packageWithSkills({ demo: '1.0.0' }));
 
-    await expect(removeSkillVersion(paths, 'demo', '1.0.0')).resolves.toBeUndefined();
+    await expect(removeSkillVersion(paths, 'demo', '1.0.0')).rejects.toMatchObject({
+      code: 'VERSION_IN_USE',
+    });
+
+    await removePackageVersion(paths, 'frontend', '1.0.0');
+    await removeSkillVersion(paths, 'demo', '1.0.0');
+
+    expect(await pathExists(dir)).toBe(false);
     expect((await readSkillFile(paths)).skills.demo).toBeUndefined();
-    expect(await pathExists(paths.packageFile)).toBe(true);
   });
 });
