@@ -11,6 +11,7 @@ describe('TagEditor', () => {
         tags={{ latest: '1.0.0', stable: '2.0.0' }}
         currentVersion="1.0.0"
         onApplyTag={() => {}}
+        onSelectVersion={() => {}}
       />,
       EN_MESSAGES,
     );

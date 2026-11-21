@@ -125,6 +125,7 @@ export function PackageCard({
               onApplyTag={(tag) => {
                 onTag?.({ name, version: activeVersion, tag });
               }}
+              onSelectVersion={setShownVersion}
             />
             <div className="version-actions">
               <button

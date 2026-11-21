@@ -104,6 +104,7 @@ export function InstalledSkillCard({
           currentVersion={activeVersion}
           busy={busy || !onTag}
           onApplyTag={(tag) => onTag?.({ name, version: activeVersion, tag })}
+          onSelectVersion={setSelectedVersion}
         />
         <div className="version-actions">
           <button

@@ -7,6 +7,7 @@ export interface TagEditorProps {
   currentVersion: string;
   busy?: boolean;
   onApplyTag: (tag: string) => void;
+  onSelectVersion: (version: string) => void;
 }
 
 export function TagEditor({
@@ -15,6 +16,7 @@ export function TagEditor({
   currentVersion,
   busy = false,
   onApplyTag,
+  onSelectVersion,
 }: TagEditorProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -46,7 +48,7 @@ export function TagEditor({
             type="button"
             key={tag}
             disabled={busy}
-            onClick={() => onApplyTag(tag)}
+            onClick={() => onSelectVersion(taggedVersion)}
           >
             <code>{tag}</code>
             <span>{taggedVersion}</span>

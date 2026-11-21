@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { deriveTargetIdDefault, type TargetMode } from '@skillink/shared';
 import { Modal } from '../Modal.js';
 import { useI18n } from '../i18n.js';
@@ -47,6 +47,19 @@ export function AddTargetDialog({
   const [targetLabel, setTargetLabel] = useState('');
   const [idEdited, setIdEdited] = useState(false);
   const [mode, setMode] = useState<TargetMode>('link');
+
+  // The dialog stays mounted between openings (it only hides via Modal), so
+  // every fresh opening starts from a blank form instead of the last values.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setTargetPath('');
+    setTargetId('');
+    setTargetLabel('');
+    setIdEdited(false);
+    setMode('link');
+  }, [open]);
 
   function updatePath(value: string): void {
     setTargetPath(value);

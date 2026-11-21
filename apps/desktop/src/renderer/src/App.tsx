@@ -118,6 +118,7 @@ export function App({ api }: AppProps) {
   const { pushToast } = useToast();
   const [view, setView] = useState<ViewId>('overview');
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [gcReport, setGcReport] = useState<GcReport | null>(null);
   const [applyReport, setApplyReport] = useState<ApplyReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -130,7 +131,9 @@ export function App({ api }: AppProps) {
 
   async function refresh(): Promise<void> {
     if (!client) {
-      setError(t('app.errors.bridgeUnavailable'));
+      const message = t('app.errors.bridgeUnavailable');
+      setError(message);
+      setSnapshotError(message);
       return;
     }
 
@@ -139,9 +142,12 @@ export function App({ api }: AppProps) {
       setControlPlaneState(result.controlPlanes);
       setSnapshot(result.snapshot);
       setError(result.error);
+      setSnapshotError(result.snapshot === null ? result.error : null);
     } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
       setSnapshot(null);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(message);
+      setSnapshotError(message);
     }
   }
 
@@ -165,6 +171,7 @@ export function App({ api }: AppProps) {
     setGcReport(null);
     setApplyReport(null);
     setSnapshot(null);
+    setSnapshotError(null);
     setError(null);
     await refresh();
     await refreshLanguage();
@@ -417,7 +424,9 @@ export function App({ api }: AppProps) {
           </div>
         </header>
 
-        {error ? <div className="error-banner">{error}</div> : null}
+        {error && snapshotError === null ? (
+          <div className="error-banner">{error}</div>
+        ) : null}
         {snapshot ? (
           view === 'overview' ? (
             <SnapshotView
@@ -476,6 +485,20 @@ export function App({ api }: AppProps) {
               onApply={applyRoutes}
             />
           )
+        ) : snapshotError !== null ? (
+          <div className="panel" role="alert">
+            <p className="error-banner">{snapshotError}</p>
+            <div className="version-actions">
+              <button
+                className="primary"
+                type="button"
+                disabled={busy}
+                onClick={() => void refresh()}
+              >
+                {t('app.actions.refresh')}
+              </button>
+            </div>
+          </div>
         ) : controlPlaneState && !controlPlaneState.active ? (
           <div className="control-plane-empty">
             <h3>{t('controlPlane.noActive.title')}</h3>
