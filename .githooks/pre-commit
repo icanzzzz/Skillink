@@ -3,7 +3,7 @@
 # 单次绕过：git commit --no-verify；跳过：SKILLINK_SKIP_CI=1 git commit ...
 set -eu
 
-if [ -n "${SKILLINK_SKIP_CI:-}" ]; then
+if [ "${SKILLINK_SKIP_CI:-}" = "1" ]; then
   echo "skillink: SKILLINK_SKIP_CI 已设置，跳过本地 CI"
   exit 0
 fi
