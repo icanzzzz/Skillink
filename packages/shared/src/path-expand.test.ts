@@ -1,8 +1,23 @@
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { expandPath } from './path-expand.js';
 
 const home = path.resolve('C:/Users/TestUser');
+
+function withoutProcessHome(run: () => void): void {
+  const previous = process.env.HOME;
+  delete process.env.HOME;
+  try {
+    run();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.HOME;
+    } else {
+      process.env.HOME = previous;
+    }
+  }
+}
 
 describe('expandPath', () => {
   it('expands a bare tilde and tilde-prefixed paths', () => {
@@ -34,8 +49,44 @@ describe('expandPath', () => {
     }
   });
 
-  it('rejects unresolved environment variables', () => {
-    expect(() => expandPath('%MISSING%\\skills', { env: {} })).toThrow(/MISSING/);
-    expect(() => expandPath('$MISSING/skills', { env: {} })).toThrow(/MISSING/);
+  it('keeps unresolved variables as literal path segments instead of throwing', () => {
+    expect(expandPath('C:\\$Recycle.Bin')).toBe('C:\\$Recycle.Bin');
+    expect(expandPath('C:\\work\\$foo')).toBe('C:\\work\\$foo');
+    expect(expandPath('$foo/skills', { env: {} })).toBe('$foo/skills');
+    expect(expandPath('${foo}/skills', { env: {} })).toBe('${foo}/skills');
+    expect(expandPath('%MISSING%\\skills', { env: {} })).toBe('%MISSING%\\skills');
+  });
+
+  it('resolves $HOME and ${HOME} from process.env.HOME', () => {
+    const previous = process.env.HOME;
+    process.env.HOME = 'C:\\Users\\EnvHome';
+    try {
+      expect(expandPath('$HOME/skills', { env: {} })).toBe('C:\\Users\\EnvHome/skills');
+      expect(expandPath('${HOME}/skills', { env: {} })).toBe('C:\\Users\\EnvHome/skills');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = previous;
+      }
+    }
+  });
+
+  it('falls back to os.homedir() for $HOME and ${HOME} when HOME is unset', () => {
+    withoutProcessHome(() => {
+      const homedir = os.homedir();
+      expect(expandPath('$HOME').startsWith(homedir)).toBe(true);
+      expect(expandPath('${HOME}/skills').startsWith(homedir)).toBe(true);
+      expect(expandPath('$HOME/skills', { env: {} }).startsWith(homedir)).toBe(true);
+      expect(expandPath('$HOME\\skills', { env: {}, home })).toBe(
+        `${home}\\skills`,
+      );
+    });
+  });
+
+  it('rejects only truly invalid input', () => {
+    expect(() => expandPath('')).toThrowError(/empty/i);
+    const nulPath = `C:${path.sep}bad${String.fromCharCode(0)}name`;
+    expect(() => expandPath(nulPath)).toThrowError(/NUL/i);
   });
 });
