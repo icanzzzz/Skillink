@@ -150,12 +150,17 @@ export function summarizeLanguagePack(
   };
 }
 
+/**
+ * §4.4: settings 是向前兼容的。只有 `schemaVersion` 与 `locale` 参与校验，未知
+ * 键（含未来版本写入的字段）必须被忽略，而不是让整个文件变成"损坏"并把界面
+ * 语言悄悄回退到英文。
+ */
 export const SettingsFileSchema = z
   .object({
     schemaVersion: z.literal(1),
     locale: LocaleSchema.optional(),
   })
-  .strict();
+  .passthrough();
 
 export type MessageKey = keyof typeof EN_MESSAGES;
 

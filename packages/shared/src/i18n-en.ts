@@ -165,6 +165,7 @@ export const EN_MESSAGES = {
   'targets.actions.enableRoute': 'Enable route',
   'targets.actions.disableRoute': 'Disable route',
   'targets.actions.removeRoute': 'Remove route',
+  'targets.actions.forceRemoveRoute': 'Force remove',
   'targets.row.enable': 'Enable',
   'targets.row.disable': 'Disable',
   'targets.row.remove': 'Remove',
@@ -179,6 +180,14 @@ export const EN_MESSAGES = {
   'targets.confirm.removeRoute':
     'Remove package "{name}" from target "{target}"? Skill directories no longer needed by the target will be deleted, even if they were not created by Skillink.',
   'targets.packages.empty': 'No packages assigned yet.',
+  'targets.confirm.forceRouteLabel':
+    'Force removal (skip the remaining route graph check)',
+  'targets.confirm.forceRouteHint':
+    'Only needed when the remaining routes no longer parse. Removing without validation skips that check and can leave a dangling entry behind.',
+  'targets.confirm.forceRemoveRouteTitle':
+    'Remove without validating the remaining routes?',
+  'targets.confirm.forceRemoveRoute':
+    'Forcing removes {name} from {target} even when the remaining routes no longer parse. That validation is skipped, so a broken route file can be left behind.',
   'targets.apply.eyebrow': 'APPLY',
   'targets.apply.preview': 'Apply preview',
   'targets.apply.result': 'Apply result',
@@ -190,6 +199,10 @@ export const EN_MESSAGES = {
   'targets.apply.applied': 'applied',
   'targets.apply.ok': 'ok',
   'targets.apply.needsAttention': 'needs attention',
+  'targets.apply.destructive': 'deletes a real directory/file — cannot be restored',
+  'targets.apply.destructiveDetail':
+    'The existing real directory or file is replaced; its content cannot be restored.',
+  'targets.apply.previousKind': 'previous: {kind}',
   'targets.form.targetEyebrow': 'TARGET',
   'targets.form.addTarget': 'Add target',
   'targets.form.directoryPath': 'Directory path',
@@ -204,6 +217,8 @@ export const EN_MESSAGES = {
   'targets.assign.heading': 'Assign package',
   'targets.assign.empty': 'No packages to assign. Create a package first.',
   'targets.assign.alreadyAssigned': 'already assigned',
+  'targets.assign.staleSelection':
+    'The selected package is no longer in the library. Pick another package to set a requested version.',
   'targets.assign.directSkills': '{count} skills directly',
   'targets.assign.noSkills': 'No direct skills recorded',
   'targets.assign.target': 'Target',
@@ -373,6 +388,7 @@ export const EN_MESSAGES = {
   'errors.INVALID_VERSION': 'The version is invalid.',
   'errors.INVALID_PATH': 'The path is invalid.',
   'errors.UNSAFE_PATH': 'The path is unsafe.',
+  'errors.CLI_USAGE': 'Invalid command usage.',
   'errors.PACKAGE_EXISTS': 'The package already exists.',
   'errors.PACKAGE_NOT_FOUND': 'The package was not found.',
   'errors.PACKAGE_CYCLE': 'The package contains a cycle.',
@@ -392,6 +408,9 @@ export const EN_MESSAGES = {
   'errors.LINK_FAILED': 'The link could not be created.',
   'errors.IO_ERROR': 'A file operation failed.',
   'errors.IPC_FORBIDDEN': 'The IPC request was forbidden.',
+  'errors.IPC_INVALID_ARGUMENT': 'Invalid argument: {field}.',
+  'errors.IPC_INVALID_ARGUMENT_UNSPECIFIED': 'Invalid argument.',
+  'errors.UNKNOWN': 'An unexpected error occurred.',
   'errors.COPY_MODE_UNSUPPORTED': 'Copy mode is not supported here.',
   'errors.LANGUAGE_PACK_INVALID': 'The language pack is invalid.',
   'errors.LANGUAGE_PACK_NOT_FOUND': 'The language pack was not found.',

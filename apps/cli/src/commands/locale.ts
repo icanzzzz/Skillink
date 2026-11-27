@@ -21,7 +21,11 @@ export function registerLocaleCommands(
     locale.command('list').description('List installed language packs'),
   ).action(async (options: { json?: boolean }) => {
     const paths = runtime.paths();
-    const state = await getLanguageState(paths);
+    // §4.4: report unusable packs on stderr; stdout/JSON stays machine-readable.
+    const state = await getLanguageState(paths, {
+      onInvalidPack: ({ path: packPath, reason }) =>
+        context.stderr(`warning: ignoring language pack ${packPath}: ${reason}`),
+    });
 
     if (options.json) {
       printJson(context, state);

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import zhCN from '../../../locales/zh-CN.json';
 import { SKILLINK_ERROR_CODES } from './errors.js';
 import {
-  LanguagePackSchema, createTranslator, formatDoctorIssue,
+  LanguagePackSchema, SettingsFileSchema, createTranslator, formatDoctorIssue,
   formatErrorMessage, matchLocale, summarizeLanguagePack,
 } from './i18n.js';
 import { EN_MESSAGES } from './i18n-en.js';
@@ -45,7 +45,7 @@ describe('language packs', () => {
 
   const codeCatalogs: Array<[string, string, readonly string[], readonly string[]]> = [
     ['skillink error', 'errors', SKILLINK_ERROR_CODES, [
-      'INVALID_NAME', 'INVALID_VERSION', 'INVALID_PATH', 'UNSAFE_PATH',
+      'INVALID_NAME', 'INVALID_VERSION', 'INVALID_PATH', 'UNSAFE_PATH', 'CLI_USAGE',
       'PACKAGE_EXISTS', 'PACKAGE_NOT_FOUND', 'PACKAGE_CYCLE', 'PACKAGE_IN_USE',
       'PACKAGE_EMPTY', 'PACKAGE_INTEGRITY_MISMATCH', 'SKILL_MD_REQUIRED', 'SKILL_MD_MISSING',
       'SKILL_INTEGRITY_MISMATCH', 'SKILL_VERSION_CONFLICT', 'IMPORT_LIMIT_EXCEEDED', 'VERSION_NOT_FOUND',
@@ -112,5 +112,15 @@ describe('language packs', () => {
     expect(summary.coverage).toBeGreaterThan(0);
     expect(summary.coverage).toBeLessThan(1);
     expect(summary.builtIn).toBe(false);
+  });
+
+  it('ignores unknown settings keys instead of treating the file as damaged', () => {
+    // §4.4: a newer Skillink may write extra keys; locale selection must survive.
+    expect(SettingsFileSchema.parse({ schemaVersion: 1, locale: 'zh-CN', theme: 'dark' })).toMatchObject({
+      schemaVersion: 1,
+      locale: 'zh-CN',
+    });
+    expect(SettingsFileSchema.parse({ schemaVersion: 1 })).toEqual({ schemaVersion: 1 });
+    expect(SettingsFileSchema.safeParse({ schemaVersion: 2 }).success).toBe(false);
   });
 });

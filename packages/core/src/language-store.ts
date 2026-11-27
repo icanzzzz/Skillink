@@ -60,17 +60,63 @@ function packPath(paths: SkillinkPaths, locale: string): string {
   return path.join(paths.localesDir, `${locale.toLowerCase()}.json`);
 }
 
-async function readPackFile(filePath: string): Promise<LanguagePack | undefined> {
+export interface InvalidLanguagePack {
+  /** Pack file that could not be used. */
+  path: string;
+  /** Why the pack was rejected (read error, bad JSON, schema mismatch). */
+  reason: string;
+}
+
+export interface LanguagePackDiagnostics {
+  /**
+   * §4.4: a pack that exists but cannot be used falls back to `en` and must be
+   * reported (path + reason), never skipped silently.
+   */
+  onInvalidPack?: (pack: InvalidLanguagePack) => void;
+}
+
+type PackReadResult = { pack: LanguagePack } | { reason: string };
+
+async function readPackFile(filePath: string): Promise<PackReadResult> {
+  let text: string;
   try {
-    const text = await readFile(filePath, 'utf8');
-    return LanguagePackSchema.parse(JSON.parse(text));
-  } catch {
-    return undefined;
+    text = await readFile(filePath, 'utf8');
+  } catch (error) {
+    return {
+      reason: `cannot read the file: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
   }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    return {
+      reason: `not valid JSON: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+
+  const parsed = LanguagePackSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { reason: `does not match the language pack schema: ${parsed.error.issues[0]?.message ?? 'unknown issue'}` };
+  }
+
+  return { pack: parsed.data };
+}
+
+/** Read a pack without diagnostics; `undefined` means "unusable". */
+async function readPackSafely(filePath: string): Promise<LanguagePack | undefined> {
+  const result = await readPackFile(filePath);
+  return 'pack' in result ? result.pack : undefined;
 }
 
 export async function listLanguagePacks(
   paths: SkillinkPaths,
+  options: LanguagePackDiagnostics = {},
 ): Promise<LanguagePackSummary[]> {
   const packs: LanguagePackSummary[] = [{ ...EN_LANGUAGE_SUMMARY }];
   let entries;
@@ -99,11 +145,14 @@ export async function listLanguagePacks(
       continue;
     }
 
-    const pack = await readPackFile(path.join(paths.localesDir, entry.name));
-    if (!pack) {
+    const filePath = path.join(paths.localesDir, entry.name);
+    const result = await readPackFile(filePath);
+    if (!('pack' in result)) {
+      options.onInvalidPack?.({ path: filePath, reason: result.reason });
       continue;
     }
 
+    const pack = result.pack;
     const key = pack.locale.toLowerCase();
     if (seen.has(key)) {
       continue;
@@ -325,7 +374,7 @@ export async function removeLanguagePack(
     );
   }
 
-  const pack = await readPackFile(target);
+  const pack = await readPackSafely(target);
   const removed = pack?.locale ?? requested;
   const before = await getLanguageState(paths);
   let settings: SettingsFile | undefined;
@@ -371,9 +420,11 @@ export async function removeLanguagePack(
 
 export async function getLanguageState(
   paths: SkillinkPaths,
-  options: LanguageStateOptions = {},
+  options: LanguageStateOptions & LanguagePackDiagnostics = {},
 ): Promise<LanguageState> {
-  const packs = await listLanguagePacks(paths);
+  const packs = await listLanguagePacks(paths, {
+    onInvalidPack: options.onInvalidPack,
+  });
   const available = packs.map((pack) => pack.locale);
 
   let settings: SettingsFile | undefined;
@@ -409,12 +460,16 @@ export async function getLanguageState(
   let messages: MessageCatalog = EN_MESSAGES;
 
   if (current.toLowerCase() !== 'en') {
-    const pack = await readPackFile(packPath(paths, current));
-    if (pack) {
+    const filePath = packPath(paths, current);
+    const result = await readPackFile(filePath);
+    if ('pack' in result) {
+      const pack = result.pack;
       current = pack.locale;
       direction = pack.direction;
       messages = pack.messages;
     } else {
+      // §4.4: a pack that stopped parsing must be reported before falling back.
+      options.onInvalidPack?.({ path: filePath, reason: result.reason });
       current = 'en';
     }
   }

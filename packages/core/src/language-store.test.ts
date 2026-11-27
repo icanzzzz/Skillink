@@ -112,6 +112,32 @@ describe('language store', () => {
     expect(await current(paths, { env: {}, systemLocale: 'zh-CN' })).toBe('en');
   });
 
+  it('reports unusable packs instead of skipping them silently', async () => {
+    const paths = await setup();
+    await installLanguagePack(paths, { sourcePath: await writePackSource(languagePack()), use: true });
+    const packPath = path.join(paths.localesDir, 'zh-cn.json');
+    await writeFile(packPath, '{broken', 'utf8');
+
+    const listed: Array<{ path: string; reason: string }> = [];
+    expect(
+      (await listLanguagePacks(paths, { onInvalidPack: (pack) => listed.push(pack) })).map(
+        (pack) => pack.locale,
+      ),
+    ).toEqual(['en']);
+    expect(listed).toHaveLength(1);
+    expect(listed.at(0)).toMatchObject({ path: packPath });
+    expect(listed.at(0)?.reason).toMatch(/not valid JSON/i);
+
+    const resolved: Array<{ path: string; reason: string }> = [];
+    const state = await getLanguageState(paths, {
+      env: {},
+      systemLocale: 'en-US',
+      onInvalidPack: (pack) => resolved.push(pack),
+    });
+    expect(state.current).toBe('en');
+    expect(resolved.map((pack) => pack.path)).toContain(packPath);
+  });
+
   it('removes packs safely and keeps the selected locale consistent', async () => {
     const paths = await setup();
     await mkdir(paths.home, { recursive: true });
