@@ -292,8 +292,9 @@ describe('apply', () => {
     }
     if (row.occupied === 'directory') {
       const replacement = report.operations.find((operation) => operation.kind === 'replace-link');
-      expect(replacement).not.toHaveProperty('previousKind');
+      expect(replacement).toMatchObject({ previousKind: 'directory', destructive: true });
       expect(replacement).not.toHaveProperty('previousSourcePath');
+      expect(replacement).not.toHaveProperty('expected');
       await rejectsMissing(destination, 'keep.txt');
     }
   });
@@ -449,5 +450,194 @@ describe('apply', () => {
 
     await expect(apply({ paths })).rejects.toThrow();
     await expect(lstat(path.join(targetPath, '..', 'victim'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+describe('apply destructive preview', () => {
+  interface PreviewRow {
+    title: string;
+    requested?: string;
+    previousKind: 'directory' | 'file' | 'link';
+    destructive: boolean;
+    arrange: (context: { paths: SkillinkPaths; destination: string }) => Promise<void>;
+  }
+
+  const PREVIEW_ROWS: PreviewRow[] = [
+    {
+      title: 'a real directory',
+      previousKind: 'directory',
+      destructive: true,
+      arrange: async ({ destination }) => {
+        await mkdir(destination);
+        await writeFile(path.join(destination, 'notes.md'), 'hand written', 'utf8');
+      },
+    },
+    {
+      title: 'a regular file',
+      previousKind: 'file',
+      destructive: true,
+      arrange: async ({ destination }) => {
+        await writeFile(destination, 'not a skill', 'utf8');
+      },
+    },
+    {
+      title: 'a managed link',
+      requested: '1.1.0',
+      previousKind: 'link',
+      destructive: false,
+      arrange: async ({ paths, destination }) => {
+        await createDirectoryLink(getSkillDir(paths, 'pdf', '1.0.0'), destination);
+      },
+    },
+  ];
+
+  it.each(PREVIEW_ROWS)('flags a dry-run replacement of $title as destructive=$destructive', async (row) => {
+    const { paths, targetPath } = await setup();
+    const destination = path.join(targetPath, 'pdf');
+    await row.arrange({ paths, destination });
+    await addPdfPack(paths, row.requested ?? '1.0.0');
+
+    const report = await apply({ paths, dryRun: true });
+
+    expect(report.dryRun).toBe(true);
+    const replacement = report.operations.find((operation) => operation.name === 'pdf');
+    expect(replacement).toMatchObject({
+      kind: 'replace-link',
+      previousKind: row.previousKind,
+      destructive: row.destructive,
+    });
+    expect((await lstat(destination)).isSymbolicLink()).toBe(row.previousKind === 'link');
+    if (row.previousKind === 'directory') {
+      expect(await readFile(path.join(destination, 'notes.md'), 'utf8')).toBe('hand written');
+    }
+  });
+
+  it('flags a dry-run replacement of a reproducible copy as non-destructive', async () => {
+    const { paths, targetPath } = await setup();
+    await setTargetMode(paths, 'copy');
+    await addPdfPack(paths);
+    await apply({ paths });
+    await addPdfPack(paths, '1.1.0');
+
+    const report = await apply({ paths, dryRun: true });
+
+    expect(report.operations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'replace-copy',
+          name: 'pdf',
+          previousKind: 'copy',
+          destructive: false,
+        }),
+      ]),
+    );
+    expect(await readFile(path.join(targetPath, 'pdf', 'content.txt'), 'utf8')).toBe('pdf@1.0.0');
+  });
+
+  it('does not treat copy mode itself as reproducible content', async () => {
+    const { paths, targetPath } = await setup();
+    await setTargetMode(paths, 'copy');
+    const destination = path.join(targetPath, 'pdf');
+    await mkdir(destination);
+    await writeFile(path.join(destination, 'SKILL.md'), '# hand written', 'utf8');
+    await addPdfPack(paths);
+
+    const report = await apply({ paths, dryRun: true });
+
+    expect(report.operations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'replace-copy',
+          previousKind: 'directory',
+          destructive: true,
+        }),
+      ]),
+    );
+  });
+
+  it('reports fresh projections as non-destructive with previousKind missing', async () => {
+    const { paths } = await setup();
+    await addPdfPack(paths);
+
+    const report = await apply({ paths, dryRun: true });
+
+    expect(report.operations).toEqual([
+      expect.objectContaining({
+        kind: 'create-link',
+        name: 'pdf',
+        previousKind: 'missing',
+        destructive: false,
+      }),
+    ]);
+  });
+
+  it('reports a created target and its links with previousKind missing', async () => {
+    const { paths } = await setup();
+    const freshTargetPath = path.join(await tempDir('skillink-apply-fresh-'), 'skills');
+    await addTarget({ paths, id: 'project-fresh', path: freshTargetPath, mode: 'link' });
+    await addRouteEntry({ paths, targetId: 'project-fresh', name: 'pdf-pack', requested: '1.0.0' });
+
+    const report = await apply({ paths, dryRun: true });
+
+    expect(report.operations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'create-target',
+          path: freshTargetPath,
+          previousKind: 'missing',
+          destructive: false,
+        }),
+        expect.objectContaining({
+          kind: 'create-link',
+          name: 'pdf',
+          previousKind: 'missing',
+          destructive: false,
+        }),
+      ]),
+    );
+  });
+
+  it('keeps skip operations non-destructive and reports what they found', async () => {
+    const { paths } = await setup();
+    await setTargetMode(paths, 'copy');
+    await addPdfPack(paths);
+    await apply({ paths });
+
+    const report = await apply({ paths, dryRun: true });
+
+    expect(report.operations).toEqual([
+      expect.objectContaining({
+        kind: 'skip',
+        name: 'pdf',
+        previousKind: 'copy',
+        destructive: false,
+      }),
+    ]);
+  });
+
+  it('serializes previousKind and destructive without leaking internal fields', async () => {
+    const { paths, targetPath } = await setup();
+    await mkdir(path.join(targetPath, 'pdf'));
+    await writeFile(path.join(targetPath, 'pdf', 'notes.md'), 'hand written', 'utf8');
+    await addPdfPack(paths);
+
+    const report = await apply({ paths, dryRun: true });
+    const serialized = JSON.stringify(report);
+    const parsed = JSON.parse(serialized) as {
+      operations: Array<Record<string, unknown>>;
+    };
+
+    expect(serialized).not.toContain('previousSourcePath');
+    expect(serialized).not.toContain('"expected"');
+    for (const operation of parsed.operations) {
+      expect(operation).toHaveProperty('previousKind');
+      expect(operation).toHaveProperty('destructive');
+    }
+    expect(serialized).toContain('"previousKind":"directory"');
+    expect(serialized).toContain('"destructive":true');
+
+    const replacement = report.operations.find((operation) => operation.kind === 'replace-link');
+    expect(replacement).not.toHaveProperty('expected');
+    expect(replacement).not.toHaveProperty('previousSourcePath');
   });
 });

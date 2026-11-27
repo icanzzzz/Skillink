@@ -8,6 +8,24 @@ export type ApplyOperationKind =
   | 'replace-copy'
   | 'skip';
 
+/**
+ * Shape of the entry that already occupied `path` when the plan was built.
+ *
+ * - `link`: a directory link (`link` target mode projections are links);
+ * - `copy`: a real directory whose content matches one of the library versions
+ *   of the same skill, i.e. reproducible with a plain `apply`;
+ * - `directory` / `file` / `other`: real content that Skillink cannot rebuild,
+ *   so deleting it destroys data;
+ * - `missing`: nothing was there (fresh projection).
+ */
+export type ApplyPreviousKind =
+  | 'link'
+  | 'copy'
+  | 'directory'
+  | 'file'
+  | 'other'
+  | 'missing';
+
 export interface ApplyOperation {
   kind: ApplyOperationKind;
   targetId: string;
@@ -16,6 +34,21 @@ export interface ApplyOperation {
   version?: string;
   path: string;
   sourcePath?: string;
+  /**
+   * What the plan found at `path` before this operation. Absolute paths found
+   * there (`previousSourcePath`) stay internal, the shape is public.
+   */
+  previousKind?: ApplyPreviousKind;
+  /**
+   * True when this operation removes real content that cannot be restored from
+   * the skill library (real directory, regular file or special file), so a
+   * `--dry-run` preview can warn before anything is deleted.
+   *
+   * Display/interaction hint only: it never refuses the operation and never
+   * changes the rollback rules (created links/copies are rolled back, deleted
+   * real content is not, per the Apply section of ARCHITECTURE.md).
+   */
+  destructive?: boolean;
 }
 
 export interface ApplyReport {

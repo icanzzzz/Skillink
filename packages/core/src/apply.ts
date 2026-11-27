@@ -6,6 +6,8 @@ import {
   assertSafeSegment,
   assertSafeVersion,
   type ApplyOperation,
+  type ApplyOperationKind,
+  type ApplyPreviousKind,
   type ApplyReport,
   type PackageFile,
   type SkillVersion,
@@ -13,7 +15,8 @@ import {
   type TargetRoute,
 } from '@skillink/shared';
 import { copySkillDirectory } from './copy.js';
-import { createDirectoryLink, removeLink } from './links.js';
+import { createDirectoryLink, removeLink, type PathInspection } from './links.js';
+import { DEFAULT_IMPORT_LIMITS, scanFolder } from './folder-scan.js';
 import { withFsRetry } from './fs-retry.js';
 import { compareTargetEntry } from './target-entry.js';
 import {
@@ -36,11 +39,23 @@ export interface ApplyInput {
   dryRun?: boolean;
 }
 
-interface PlannedOperation extends ApplyOperation {
+/**
+ * Internal projection of a public operation: the library manifest (`expected`)
+ * and the absolute link target (`previousSourcePath`) never leave the process.
+ *
+ * `previousKind` stays required here even though `ApplyOperation` keeps it
+ * optional for compatibility with hand-written report literals, and
+ * `destructive` is absent because `toPublicOperation` derives it from
+ * `kind` + `previousKind` so the flag cannot drift from the plan.
+ */
+type PlannedOperation = Omit<
+  ApplyOperation,
+  'destructive' | 'previousKind'
+> & {
+  previousKind: ApplyPreviousKind;
   expected?: SkillVersion;
   previousSourcePath?: string;
-  previousKind?: 'link' | 'directory' | 'file' | 'other';
-}
+};
 
 interface PlannedTarget {
   target: TargetRoute;
@@ -49,14 +64,90 @@ interface PlannedTarget {
   operations: PlannedOperation[];
 }
 
+/**
+ * A replacement only destroys data when the entry it removes cannot be rebuilt
+ * from the skill library. Links and reproducible copies are re-creatable with a
+ * plain `apply`, so they are not destructive even though they are replaced.
+ */
+function isDestructive(
+  kind: ApplyOperationKind,
+  previousKind: ApplyPreviousKind,
+): boolean {
+  if (kind !== 'replace-link' && kind !== 'replace-copy') {
+    return false;
+  }
+
+  return (
+    previousKind === 'directory' ||
+    previousKind === 'file' ||
+    previousKind === 'other'
+  );
+}
+
+/**
+ * True when the directory at `destination` matches the manifest of any version
+ * of the skill in the library, i.e. `apply` can rebuild it from the control
+ * plane. Unreadable or oversized directories are treated as unreproducible on
+ * purpose: a preview should warn too much rather than too little.
+ */
+async function matchesAnyLibraryVersion(
+  destination: string,
+  skillFile: Awaited<ReturnType<typeof readSkillFile>>,
+  skillName: string,
+): Promise<boolean> {
+  const versions = Object.values(skillFile.skills[skillName]?.versions ?? {});
+  if (versions.length === 0) {
+    return false;
+  }
+
+  const scan = await scanFolder(destination, DEFAULT_IMPORT_LIMITS).catch(
+    () => undefined,
+  );
+  if (!scan || scan.kind !== 'skill') {
+    return false;
+  }
+
+  return versions.some(
+    (version) =>
+      version.integrity === scan.integrity &&
+      version.fileCount === scan.fileCount &&
+      version.size === scan.totalSize,
+  );
+}
+
+/**
+ * Classifies what a replacement is about to delete. `PathInspection` alone
+ * cannot tell a managed copy from a hand-written directory, so a real directory
+ * becomes `copy` only when its content is reproducible from the library.
+ */
+async function classifyPreviousKind(
+  destination: string,
+  actual: PathInspection,
+  skillFile: Awaited<ReturnType<typeof readSkillFile>>,
+  skillName: string,
+): Promise<ApplyPreviousKind> {
+  if (actual.kind === 'directory') {
+    return (await matchesAnyLibraryVersion(destination, skillFile, skillName))
+      ? 'copy'
+      : 'directory';
+  }
+
+  // Defensive: the comparison reported a replacement, so an entry that is gone
+  // by the time we classify it is content we cannot restore.
+  return actual.kind === 'missing' ? 'other' : actual.kind;
+}
+
 function toPublicOperation(operation: PlannedOperation): ApplyOperation {
   const {
     expected: _expected,
-    previousKind: _previousKind,
     previousSourcePath: _previousSourcePath,
     ...publicOperation
   } = operation;
-  return publicOperation;
+
+  return {
+    ...publicOperation,
+    destructive: isDestructive(operation.kind, operation.previousKind),
+  };
 }
 
 type UndoAction =
@@ -106,6 +197,7 @@ async function planTarget(
       targetId: target.id,
       targetPath,
       path: targetPath,
+      previousKind: 'missing',
     });
   }
 
@@ -169,11 +261,14 @@ async function planTarget(
         path: destination,
         sourcePath: sourceDir,
         expected: skill.entry,
+        previousKind: 'missing',
       });
       continue;
     }
 
     if (comparison.kind === 'ok') {
+      // The comparison already proved the content matches the desired version,
+      // so a real directory here is by definition rebuildable: no extra scan.
       operations.push({
         kind: 'skip',
         targetId: target.id,
@@ -182,6 +277,10 @@ async function planTarget(
         version: skill.version,
         path: destination,
         sourcePath: sourceDir,
+        previousKind:
+          comparison.actual.kind === 'directory'
+            ? 'copy'
+            : comparison.actual.kind,
       });
       continue;
     }
@@ -199,10 +298,12 @@ async function planTarget(
       path: destination,
       sourcePath: sourceDir,
       expected: skill.entry,
-      previousKind:
-        comparison.actual.kind === 'missing'
-          ? 'other'
-          : comparison.actual.kind,
+      previousKind: await classifyPreviousKind(
+        destination,
+        comparison.actual,
+        skillFile,
+        skill.name,
+      ),
       previousSourcePath:
         comparison.actual.kind === 'link'
           ? comparison.actual.target
