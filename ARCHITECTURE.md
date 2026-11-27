@@ -142,7 +142,8 @@ route.json
 - `use` 只接受已登记路径；未登记路径抛 `CONTROL_PLANE_NOT_FOUND`，不检查目录是否仍存在；
 - 当前控制面解析顺序：`CliContext.home`（测试/程序化覆盖） > `SKILLINK_HOME` > 清单 `active` > `CONTROL_PLANE_REQUIRED`；
 - `SKILLINK_HOME` 存在时，`control-plane list` 返回的 `active` 为环境变量路径且 `activeSource: "env"`；`add` / `use` 仍写入清单，但不会改变实际使用的目录；
-- 清单只记录路径，不保存凭据，也不包含任何控制面内容。
+- 清单只记录路径，不保存凭据，也不包含任何控制面内容；
+- 清单的并发写（`add`、`use`）使用独立锁文件 `<清单路径>.lock`，不复用当前控制面的 `<home>/.skillink.lock`；锁只覆盖清单的读取—修改—写回，不覆盖任何控制面数据，因此切换清单与执行写命令互不阻塞。
 
 ### 3.5 代码模块边界
 
@@ -279,7 +280,7 @@ CLI ------------------------> @skillink/core -> @skillink/shared
 | `schemaVersion` | 是 | 固定为 2 |
 | `targets[].id` | 是 | 稳定唯一 ID |
 | `targets[].label` | 否 | GUI 显示名 |
-| `targets[].path` | 是 | 用户填写的 target 目录 |
+| `targets[].path` | 是 | 用户填写的 target 目录；可写 `~`、`~/`、`%VAR%`、`${VAR}`、`$VAR`，也可写相对当前工作目录的字面量 |
 | `targets[].mode` | 是 | `link` 或 `copy`；`link` 创建目录链接，`copy` 创建真实目录副本 |
 | `targets[].enabled` | 否 | 默认 true；false 时 apply 跳过 |
 | `targets[].packages` | 是 | package 名称 -> package lock |
@@ -291,7 +292,7 @@ CLI ------------------------> @skillink/core -> @skillink/shared
 约束：
 
 - `targets[].id` 唯一；
-- `targets[].path` 唯一且不能互相嵌套；
+- `targets[].path` 唯一且不能互相嵌套；允许的书写形式是 `~`、环境变量展开和相对当前工作目录的字面量，解析后必须是绝对路径，否则 core 抛 `UNSAFE_PATH`；
 - route 中不出现 skill 版本、source、skill 内容 integrity；
 - `integrity` 是 package 配置的传递闭包哈希，不是 skill 内容哈希；
 - 写入采用临时文件 + rename；写命令成功后自动提交到控制面 git。
@@ -413,7 +414,10 @@ CLI ------------------------> @skillink/core -> @skillink/shared
 - `integrity` 与目录内容一致；`apply`、`doctor` 会重新计算并校验；
 - `fileCount`、`size` 与目录内容一致；
 - tags 必须指向已存在版本；
+- 同一版本重复导入时，传入的 `description` / `metadata` 与已有值浅合并：同名键以新值为准，未提供的键保留；`integrity`、`fileCount`、`size` 不可变，版本内容不得被静默替换；
 - 写入采用临时文件 + rename。
+
+`skill.json` 与 `package.json` 使用宽松解析：出现未知字段时忽略该字段并继续读取，写回时丢弃，不视为配置损坏。`route.json` 与 target lock 使用严格 schema，任何未知字段都判定为配置损坏并报 `IO_ERROR`；`target.path` 的 `~` 与环境变量展开只发生在读取后的路径解析阶段，不改变 schema 的严格性。
 
 ### 4.4 settings.json 与语言包
 
@@ -435,7 +439,9 @@ CLI ------------------------> @skillink/core -> @skillink/shared
 3. 系统语言与已安装语言包的匹配结果；
 4. `en`。
 
-缺失、损坏或已删除的语言包不会阻止应用启动，解析时回退 `en`。删除当前语言包会把 `settings.json` 的 locale 重置为 `en`。
+缺失、损坏或已删除的语言包不会阻止应用启动，解析时回退 `en`。读取、JSON 解析或 schema 校验失败的语言包按缺失处理，同时写一条 WARN 日志，包含文件路径与失败原因，不得静默跳过。删除当前语言包会把 `settings.json` 的 locale 重置为 `en`。
+
+`settings.json` 中缺省或未知的字段被忽略，不视为文件损坏；只有当 `locale` 字段本身非法（类型错误或无法对应到语言包）时，才把 locale 视为未设置并继续按系统语言回退到 `en`。
 
 CLI 通过 `skillink locale list|install|use|remove` 管理语言包；GUI 主进程通过同一套 CLI 命令层执行，Renderer 只消费 preload API 返回的 `LanguageState`。
 
@@ -444,7 +450,7 @@ Windows NSIS 安装包会把内置 `zh-CN.json` 复制到 `locales/zh-cn.json`�
 - `locale` / `name` / `nativeName` 必须一致，确认已安装文件仍代表内置包；
 - 内置包版本更高，或内置包包含已安装包缺失的 key 时，通过 `locale install <bundled> --force` 原子刷新；
 - 身份不一致的自定义语言包保持原样；
-- 刷新失败只记录日志，不阻止应用启动。
+- 刷新最多等待 5 秒；超时或失败只记录告警，不阻塞窗口创建与主界面加载，刷新任务可在后台继续完成。
 
 因此新增或调整内置文案后，正式安装版升级不需要用户手动删除旧语言包；portable 包没有安装阶段，首次仍需手动安装语言包，但之后同样适用启动刷新。
 
@@ -632,6 +638,15 @@ skillink route add <target-id> <package@range-or-tag>
 - 执行期间创建/替换的链接和副本有进程内回滚；被删除的真实目录/文件不在回滚范围内；进程崩溃仍可能留下半完成状态；
 - 失败时三个配置文件保持不变。
 
+apply 报告中的条目字段：
+
+- 每个 operation 都带 `previousKind` 与 `destructive`；dry-run 与实跑由同一份 plan 派生，同一路径的取值必须一致；
+- `previousKind` 取 `link`、`copy`、`directory`、`file`、`other`、`missing`，记录执行前该路径上的内容形态；
+- `destructive` 只在 `kind` 为 `replace-link` / `replace-copy` 且 `previousKind` 为 `directory`、`file`、`other` 时为 true：这些内容无法由 skill 库重建，替换后不可恢复；
+- `previousKind` 为 `link`、`copy`、`missing`，或 `kind` 为 `remove` 时 `destructive` 为 false；`copy` 虽是真实目录，但内容可由同版本重新复制，不属于不可恢复；
+- `destructive` 只用于展示和交互提示，不拒绝操作，也不改变回滚语义；被删除的真实内容仍不在进程内回滚范围；
+- JSON 报告不输出内部字段 `expected`（期望的 skill manifest）与 `previousSourcePath`（被替换链接的绝对目标），只出现公开字段。
+
 ### 6.5 Status
 
 每个 target 的每个期望 skill 输出：
@@ -646,7 +661,9 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 - 形态相同但内容哈希不同输出 `wrong-version`；
 - 不再用“链接是否指向库内”区分 managed；
 - disabled target 输出 `<target>` disabled，不参与链接健康判断；
-- `healthy` 要求所有条目为 `ok` 或 `disabled`。
+- `healthy` 要求所有条目为 `ok` 或 `disabled`；
+- `link` 模式只校验“是链接且 realpath 指向库内对应版本”，不读取内容哈希；因此库内容被手改时 `status` 仍报 `ok`，内容一致性由 `doctor` / `apply` 重新哈希发现；
+- `copy` 模式在形态一致后比对 `integrity/fileCount/size`，不一致报 `wrong-version`。
 
 ### 6.6 Doctor
 
@@ -672,12 +689,16 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 
 `doctor` 不自动删除任何内容。
 
+`doctor` 与 `status` 的覆盖面不同，这是设计而非缺陷：`doctor` 校验所有 target（含 `enabled: false`）的 package lock、图完整性与库内容哈希；`status` 只回答当前投影是否可用，对 disabled target 输出 `disabled` 并跳过链接健康判断。
+
 ### 6.7 GC
 
 - 引用集合 = 所有 route target（含 `enabled: false`）的 package 传递闭包 + skill tags；
 - 未被 route 引用的 package 版本不保护 skill；
 - GC 后这些 package 可能悬空，doctor 报 `SKILL_NOT_FOUND`；
 - 候选 = 未被引用、未被 tag 保留、超过保留期的 skill 版本；
+- 保留期从版本目录的 `mtime`（最后一次写入/复制时间）起算，不使用安装记录或 route 引用时间；取消引用不会重置 `mtime`，因此不存在“解除引用后再宽限 N 天”的额外缓冲；
+- `--max-age-days` 缺省为 7；`0` 表示立即过期，仍只删除未引用且未被 tag 保留的版本；
 - 删除时先直接删除内容，再更新 skill.json；内容删除失败时 catalog 不变，更新失败时 catalog 仍引用已删除内容，由 `package check` 清理受影响 target 投影；
 - package 配置不参与 GC；
 - `target remove` 的清理是独立的投影 GC：先解析 target 的全部 package lock（含 `enabled: false` 和 disabled target）得到 skill 名称集合，再删除目标目录顶层同名链接/junction 和真实目录；
@@ -686,6 +707,7 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 - `route remove` 清理“被移除 package 的传递闭包 − 剩余启用 package 的传递闭包”；即使 target 或 lock 已 disabled，也按被移除 lock 解析并清理，因为该 lock 即将从 route 消失；
 - `route add` 覆盖同一 package 版本时，按旧/新活跃 skill 集合的差集清理；即使 target 已 disabled，也按旧 lock 解析并清理，因为旧 lock 已消失；
 - 解析失败时跳过投影 GC，配置写入继续进行（`target remove` 保持解析失败即中止）；
+- `gc` / `plan-gc` 在任一 target 图不可解析时整体中止，零删除；`--dry-run` 同样中止，`--json` 错误详情保留底层 package/skill 名称与版本。上文“解析失败跳过投影 GC”只适用于配置写入路径（`target disable` / `package disable` / `route remove` / `route add`）的投影清理，不适用于 GC 候选计算；
 - 普通文件和其他类型不处理；不在解析结果中的 extra 条目保留；
 - 目标目录本身和 `skills/` 内容不删除；
 - 该步骤成功后才写 `route.json`；失败时不写 route，已删除的目标目录条目不恢复。
@@ -717,6 +739,13 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 5. 旧 route `requested` 原样保留，`resolved` 取旧 lock；
 6. 写入三个新文件；失败时删除新文件并恢复旧 route；
 7. 成功后直接删除旧 `skills.json`。
+
+收尾步骤可重入，用于进程崩溃后重跑：
+
+- `skills.json` 不存在：直接返回 `{ migrated: false }`，不初始化控制面、不加锁、不产生提交，退出码 0；
+- v2 三件套已存在且与 `skills.json` 推导结果一致（route 可解析、三文件互相一致）：只删除残留的 `skills.json`，返回成功；
+- 只写了部分 v2 文件：与推导结果一致的文件保留，迁移补齐其余文件，最终仍删除 `skills.json`；
+- 已存在文件与推导结果不一致，或 route 已是 v2 但 `skill.json` / `package.json` 缺失：报 `PACKAGE_EXISTS`，提示先运行 `init` 校验，或备份后手工删除 `skills.json`，不覆盖任何已有文件。
 
 ### 6.10 Git 控制面与自动提交
 
@@ -756,6 +785,32 @@ ok | missing | wrong-mode | wrong-version | broken-link | conflict | disabled
 - 写命令开始前要求控制面受管路径干净，否则返回 `GIT_DIRTY`，错误包含 home、路径和 `git -C` 提示；
 - 所有写命令在 home 级锁 `<home>/.skillink.lock` 内执行，锁覆盖命令与提交；
 - 提交使用固定身份 `Skillink <skillink@local>`（`-c user.name` / `-c user.email`，并注入 `GIT_AUTHOR_*` / `GIT_COMMITTER_*`），不依赖用户全局身份；每次 git 调用前删除 `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE` 等定位类环境变量；提交还带 `-c commit.gpgsign=false`、`-c core.hooksPath=` 与 `--no-verify`，不运行任何 hooks。
+
+**锁记录与抢占**
+
+`<home>/.skillink.lock` 的内容是 JSON，至少包含 `{ pid, startedAt, token, heartbeatAt }`：
+
+- 获取锁使用排他创建（`open(..., 'wx')`），每次获取生成新的 `token`；
+- 持有者每 60 秒刷新一次心跳，同时更新文件 mtime 与 `heartbeatAt`；
+- stale 判定有两条：持有者进程不存在（仅 `kill(pid, 0)` 返回 ESRCH 算不存在），或最后心跳与 mtime 中较晚者距今超过 3 个心跳周期（180 秒）；进程仍存在且心跳未超时，不得抢占；
+- 抢占必须先 `rename` 锁文件为 `<lock>.stale.<uuid>`，再复核被移走的记录；若复核发现它又变新鲜，则 `rename` 还原并放弃抢占；只有 rename 成功的一方能继续；
+- 释放锁时重读记录，仅当 `token` 与本次获取一致才删除；token 不同说明锁已被他人重建，必须保留。
+
+**skills 仓库的 stage 规则**
+
+- 没有 HEAD 的 skills 仓库首次提交允许整仓 baseline（`skillink(skills): initialize skills`）；
+- 已有 HEAD 时，写命令必须给出本次触碰的 pathspec（`skills/<name>` 或 `skills/<name>/<version>`）；pathspec 为空且有改动时返回 `IO_ERROR`（reason `empty-pathspec`，hint 给出可用的 pathspec），绝不 `git add -A`；
+- pathspec 为空且工作区干净时跳过 skills 提交；
+- 控制面提交的 pathspec 恒为受管路径集合，只 stage 已存在或已跟踪的受管项；集合为空时视为无提交，绝不整仓 stage。
+
+**skills 提交成功、控制面提交失败**
+
+先提交 skills，再提交控制面。控制面提交失败时：
+
+- 对 skills 仓库执行 `git reset --soft <preHead>`，回到命令执行前的 HEAD，工作区内容保留；
+- 错误详情带 `skillsHead`（skills 当前提交）、`recoveryCommand`（可直接执行的 `git -C "<cwd>" reset --soft <preHead>`）以及 reset 失败时的原因；
+- 不删除任何 skill 内容，也不回滚控制面已写入的文件；
+- 用户可执行恢复命令后重试提交，或保留 skills 提交、单独修复控制面。
 
 commit message：
 
@@ -814,6 +869,27 @@ skillink locale list|install|use|remove
 CLI 启动时解析一次当前控制面并在整个命令生命周期内固定：`SKILLINK_HOME` > 控制面清单 `active`；两者都没有时，需要控制面的命令抛 `CONTROL_PLANE_REQUIRED`，提示 `control-plane add <path>` 或设置 `SKILLINK_HOME`。`control-plane list|add|use`、`env` 等不依赖当前控制面的命令仍可运行。`init` 成功后把初始化的目录登记进清单。
 
 `target remove` 会先按 target 的 package 解析结果清理目标目录中的 skill 目录/链接，再删除 route 条目；普通文件、目标目录本身和 `skills/` 库内容保留。
+
+**参数校验**
+
+- 数值参数（如 `gc --max-age-days`）按字符串校验：空串、带符号、小数或其他非十进制整数写法都是用法错误，返回 `CLI_USAGE`（`details` 带参数名与值），退出码 1；
+- `0` 是合法值，表示“立即过期”，不是禁用 GC；
+- 校验在进入 mutation、加锁、写文件之前完成；非法参数不产生任何删除、提交或锁文件。
+
+**显式 spec**
+
+`skill add name@version`、`package create name@version` 等显式 spec：名称或版本解析失败、版本不是合法 semver 时返回 `CLI_USAGE`。同一次命令中同名不同版本返回 `CLI_USAGE`，`details` 列出名称与冲突版本；同名同版本幂等，只保留一次并保持首次出现顺序。
+
+**只读命令不初始化控制面**
+
+控制面已解析但 home 目录不存在时，只读命令按空控制面输出，退出码 0，且不创建目录、配置文件或锁：
+
+- `skill list` / `package list` 输出空集合，`target list` / `route list` 输出空数组；
+- `status` 输出无条目且 `healthy: true`；
+- `doctor` 输出 `issues: []` 且 `ok: true`；
+- `snapshot` 等组合只读命令输出对应的空结构。
+
+已有空 home 也不补齐控制文件。`ensureHome({ create: false })` 只跳过目录、控制文件与 settings 的创建，不跳过 v1 守卫：home 中存在 `skills.json` 而缺少 `skill.json` 时仍抛 `IO_ERROR`，并提示先 `init` 或 `migrate`。
 
 **JSON 输出**
 
@@ -897,11 +973,15 @@ GUI 交互约定：
 - 默认值可见：能从快照或上下文推导的默认值必须写入表单值并保持可编辑，不得让 placeholder 承担默认值职责；确实没有默认值的字段，placeholder 使用“必填”或“可选”，不使用示例值；
 - 选择优先：引用已有实体（技能、包、版本、标签、目标）的字段一律从快照派生选择器，不要求用户手写 `name@version`；只有“新建”语义才出现文本输入，并用显式模式切换区分；
 - 拖拽与选择器：文件夹类输入支持拖拽与系统文件夹选择器，手动输入路径是折叠的兜底入口；
-- 默认选中稳定版：卡片与选择器默认选中最高稳定版本（`preferredVersion`），只有全部版本都是预发布时才默认选中预发布版本；预发布版本仍可手动切换；
+- 默认选中版本：若 `tags.latest` 指向的版本存在于 `versions` 中，默认选中该版本；否则选中最高稳定版本（`preferredVersion`），只有全部版本都是预发布时才选中最高预发布版本；默认值必须可手动切换；
 - 状态用业务语言：`status.*` 显示为“已同步/版本不一致/未安装”一类句子，不在界面上直接暴露 `wrong-version` 这种机器枚举；
 - 可点即按钮：所有可点元素都是 `<button>`（卡片内的次级动作用 `.mini-button` 小按钮，不用文字链接伪装），每张卡片最多一个 `.primary`；
 - 选择器只写身份：候选行只显示名称与标签（tag），不搬运描述等正文信息，正文留给详情页；
-- renderer 目录：按领域分组（`packages/`、`skills/`、`targets/`），跨领域展示原语放 `ui/`，跨领域派生逻辑放根目录 `library.ts`。
+- renderer 目录：按领域分组（`packages/`、`skills/`、`targets/`），跨领域展示原语放 `ui/`，跨领域派生逻辑放根目录 `library.ts`；
+- 已分配 package 的 target 仍允许在分配对话框中改版本：选择器不得因“已分配”而禁用，修改 `requested` 后经 `route add` 覆盖同一 package 条目；界面可标注“已分配”，但保存必须写回新请求值；
+- 移除 route 条目时若后端返回 `ROUTE_INVALID`，确认框提供“强制移除”二次确认；用户确认后才以 `--force` 重试，未确认则保留原配置并展示错误；
+- 分配对话框的草稿生命周期：每次打开从当前 route 重建；切换到另一个 target 时丢弃旧草稿并按新 target 重建；后台刷新返回同一 target 时保留正在编辑的草稿；保存或关闭后清空关联 key；
+- 已选 package 不在最新快照候选中时，保留其名称并禁用提交，提示重新选择；其 `requested` 不在版本列表中时补一个“当前值”选项，避免静默改写。
 
 GUI 的刷新通过一次只读 `skillink snapshot --json` 获取 skills、packages、route、status、doctor 和 target 解析结果。Renderer 只调用 preload API；Electron 主进程负责 IPC 校验、argv 映射和串行队列，不直接调用 Core。语言包操作同样走 `locale ... --json` 命令层。
 
@@ -955,7 +1035,9 @@ apps/desktop/release/
 - NSIS 安装时把 `resources\cli` 加入当前用户 PATH，卸载时移除；
 - portable 版以 GUI 为主，CLI 文件在解包资源中但不会修改 PATH；
 - `pnpm package:win` 会先构建 CLI，再构建桌面端；
-- `pnpm package:desktop` 只生成 `win-unpacked`，不生成安装包。
+- `pnpm package:desktop` 只生成 `win-unpacked`，不生成安装包；
+- PATH 写入由 `skillink-path.ps1` 完成，退出码 `0` 表示成功或已正确、`1` 表示读写或回读校验失败、`2` 表示参数非法；安装器检查退出码，非零时在安装日志写 `WARNING` 并弹窗提示手动添加/移除，不中止安装或卸载；
+- PATH 条目比较忽略大小写与末尾路径分隔符（驱动器根除外）；写入后回读校验，只移除与本安装目录等价的条目，不改动其他 PATH 项。
 
 #### 7.3.1 NSIS 安装包与 portable 的区别
 
@@ -1026,7 +1108,10 @@ $env:SKILLINK_HOME = "$PSScriptRoot\skillink-data"
 | 配置损坏 | schema 校验、原子写、交叉校验 |
 | Renderer XSS | contextIsolation、sandbox、nodeIntegration false、CSP |
 | IPC 滥用 | 白名单 API、zod、sender/主窗口/顶层 frame 校验（`IPC_FORBIDDEN`） |
+| IPC 错误泄漏 | 主进程把处理器异常转为 `IpcError`：`code` 必填；ZodError → `IPC_INVALID_ARGUMENT`（`details.field` 只暴露首个出错字段路径）；未知异常 → `UNKNOWN`（details 只带类型名）；CLI 命令错误保留 CLI code 的本地化文案，不降级为 `UNKNOWN` |
 | Windows 文件占用 | 临时文件 + rename；`EBUSY`/`EPERM`/`EACCES`/`ENOTEMPTY` 指数退避重试 |
+
+错误码是跨进程的稳定契约，`message` 只用于展示、可随语言变化；调用方按 `code` 分支，不得解析 `message` 文本判断错误类型。
 
 ### 8.2 跨平台
 
@@ -1047,7 +1132,8 @@ MVP 不依赖数据库；所有状态从三个数据配置、`skills/` 内容和
 - 控制面 `.git`：跟踪 `route.json`、`package.json`、`skill.json`、`locales/` 和 ignore/attribute 文件；
 - 控制面清单 `control-planes.json`：位于 OS 配置目录，独立于控制面、不受控制面 git/rollback 影响；只保存已知路径和 `active`；
 - `skills/.git`：跟踪 skill 内容，控制面 git 通过 `/skills/` 忽略；
-- `.skillink.lock`：写命令跨进程锁，内容为 `{ pid, startedAt }`；
+- `.skillink.lock`：写命令跨进程锁，内容为 `{ pid, startedAt, token, heartbeatAt }`；持有者每 60 秒刷新心跳，超过 3 个心跳周期（180 秒）或进程不存在即视为 stale；
+- 控制面清单锁 `<清单路径>.lock`：只保护清单的读取—修改—写回，与 `.skillink.lock` 独立；
 - `settings.json`、`locales/`：UI 语言偏好与语言包；`locales/` 受版本控制，`settings.json` 不受控制；
 - `cache/`、`logs/`、`tmp/`：运行时辅助目录；
 - 所有配置写入使用临时文件 + rename。

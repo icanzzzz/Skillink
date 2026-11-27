@@ -267,10 +267,8 @@ skillink control-plane use <path> [--json]
 skillink init [--json]
 
 # 单独把 v1 skills.json 迁移为 v2 的 skill.json + package.json。
-# 没有 v1 数据时不迁移任何内容：人类可读输出为 "No v1 skills.json found."；
-# --json 时输出 {ok:true,migrated:false,...}。
-# 但 migrate 仍是写命令：会先确保控制面目录、三个配置（route/package/skill）和两个 git 仓库存在，
-# 空控制面上因此会先产生 baseline 提交（等同 init 的初始化部分；不写 settings.json、不登记清单）。
+# 没有 v1 数据时是 no-op：不创建控制面、不初始化仓库、不产生提交，
+# 人类可读输出为 "No v1 skills.json found."，--json 时输出 {ok:true,migrated:false,...}。
 skillink migrate [--json]
 
 # 只读快照：一次性输出 skills、packages、route、status、doctor、targetSkills。
@@ -413,7 +411,7 @@ skillink rollback <revision> [--no-apply] [--json]
 
 ```bash
 # 清理没有被任何 route 引用、且未被标签保护的 skill 版本；默认只试运行，不删除。
-# 默认只回收修改时间超过 7 天的版本，--max-age-days <n> 可调整这个天数；
+# 默认只回收版本目录修改时间超过 7 天的版本，--max-age-days <n> 可调整这个天数（0 表示立即过期）；
 # --apply 会直接删除候选版本，并自动提交控制面与 skills；
 # --no-keep-tagged 允许回收带标签的版本（默认保留）。
 skillink gc [--apply] [--max-age-days <n>] [--no-keep-tagged] [--json]
