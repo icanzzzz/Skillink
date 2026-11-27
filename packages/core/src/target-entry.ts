@@ -80,7 +80,14 @@ export async function compareTargetEntry(
 
   let scan;
   try {
-    scan = await scanFolder(input.destination, DEFAULT_IMPORT_LIMITS);
+    // A target entry in link mode is itself a symbolic link (or Windows
+    // junction) to the library content, so verification has to look through the
+    // root link. Import sources stay strict: path-policy.ts
+    // assertSafeImportSource rejects linked sources before any scan.
+    scan = await scanFolder(input.destination, {
+      ...DEFAULT_IMPORT_LIMITS,
+      allowRootLink: true,
+    });
   } catch (error) {
     const kind = classifyScanError(error);
     return kind === 'error'

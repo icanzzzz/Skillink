@@ -1,4 +1,5 @@
 import { mkdir, stat } from 'node:fs/promises';
+import path from 'node:path';
 import {
   ControlPlaneFileSchema,
   SkillinkError,
@@ -13,7 +14,22 @@ import {
   type ControlPlaneState,
 } from '@skillink/shared';
 import { readJsonFile, writeJsonAtomic } from './json-store.js';
+import { withFileLock, type FileLockOptions } from './git-lock.js';
 import { isNodeError } from './node-error.js';
+
+/**
+ * Write-side options. The registry lock lives next to the registry itself (it
+ * lives in the OS config directory, not inside any control plane home, so the
+ * home lock cannot cover it) and is serialized with the same primitive the home
+ * lock uses.
+ */
+export interface ControlPlaneWriteOptions extends ControlPlanePathOptions {
+  /** Lock tuning; the CLI never sets it, tests use it to force contention. */
+  lock?: FileLockOptions;
+}
+
+/** Registry writes are short (one read, one atomic write); 10 s is generous. */
+const REGISTRY_LOCK_TIMEOUT_MS = 10_000;
 
 function notADirectory(home: string): SkillinkError {
   return new SkillinkError(
@@ -63,6 +79,23 @@ async function writeControlPlaneFile(
   );
 }
 
+/**
+ * Absolute, process-stable path of the registry lock: `<registry>.lock` next to
+ * `control-planes.json`. It is deliberately not derived from a control plane
+ * home, because the registry is shared by every home and survives `rollback`.
+ */
+function registryLockPath(options: ControlPlanePathOptions): string {
+  return `${path.resolve(getControlPlaneRegistryPath(options))}.lock`;
+}
+
+function registryLockOptions(options: ControlPlaneWriteOptions): FileLockOptions {
+  return {
+    timeoutMs: REGISTRY_LOCK_TIMEOUT_MS,
+    retryMs: 25,
+    ...options.lock,
+  };
+}
+
 async function ensureControlPlaneDirectory(home: string): Promise<void> {
   try {
     const info = await stat(home);
@@ -110,48 +143,69 @@ export async function listControlPlanes(
 
 export async function addControlPlane(
   input: string,
-  options: ControlPlanePathOptions = {},
+  options: ControlPlaneWriteOptions = {},
 ): Promise<ControlPlaneState> {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const home = normalizeControlPlanePath(input, env);
 
+  // The directory is created outside the lock: it is the caller's path, not
+  // registry state, and doing it first keeps the critical section short.
   await ensureControlPlaneDirectory(home);
 
-  const file = await readControlPlaneFile(options);
-  const next: ControlPlaneFile = {
-    schemaVersion: 1,
-    active: file.active ?? home,
-    controlPlanes: mergeControlPlanePaths(file.controlPlanes, [home], platform),
-  };
+  const next = await withFileLock(
+    registryLockPath(options),
+    async (): Promise<ControlPlaneFile> => {
+      // Read-modify-write inside one hold. `writeJsonAtomic` alone only prevents
+      // torn JSON: two concurrent `add` calls would both read the old list and the
+      // second write would drop the first entry.
+      const file = await readControlPlaneFile(options);
+      const updated: ControlPlaneFile = {
+        schemaVersion: 1,
+        active: file.active ?? home,
+        controlPlanes: mergeControlPlanePaths(file.controlPlanes, [home], platform),
+      };
+      await writeControlPlaneFile(updated, options);
+      return updated;
+    },
+    registryLockOptions(options),
+  );
 
-  await writeControlPlaneFile(next, options);
   return toControlPlaneState(next, options);
 }
 
 export async function useControlPlane(
   input: string,
-  options: ControlPlanePathOptions = {},
+  options: ControlPlaneWriteOptions = {},
 ): Promise<ControlPlaneState> {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const home = normalizeControlPlanePath(input, env);
-  const file = await readControlPlaneFile(options);
-  const key = controlPlanePathKey(home, platform);
-  const registered = file.controlPlanes.find(
-    (value) => controlPlanePathKey(value, platform) === key,
+
+  const next = await withFileLock(
+    registryLockPath(options),
+    async (): Promise<ControlPlaneFile> => {
+      const file = await readControlPlaneFile(options);
+      const key = controlPlanePathKey(home, platform);
+      const registered = file.controlPlanes.find(
+        (value) => controlPlanePathKey(value, platform) === key,
+      );
+
+      if (!registered) {
+        throw new SkillinkError(
+          'CONTROL_PLANE_NOT_FOUND',
+          'Control plane is not registered. Add it first.',
+          { path: home },
+        );
+      }
+
+      const updated: ControlPlaneFile = { ...file, active: registered };
+      await writeControlPlaneFile(updated, options);
+      return updated;
+    },
+    registryLockOptions(options),
   );
 
-  if (!registered) {
-    throw new SkillinkError(
-      'CONTROL_PLANE_NOT_FOUND',
-      'Control plane is not registered. Add it first.',
-      { path: home },
-    );
-  }
-
-  const next: ControlPlaneFile = { ...file, active: registered };
-  await writeControlPlaneFile(next, options);
   return toControlPlaneState(next, options);
 }
 

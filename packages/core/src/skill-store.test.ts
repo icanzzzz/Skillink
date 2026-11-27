@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,13 +8,37 @@ import {
   type SkillinkPaths,
 } from '@skillink/shared';
 import { pathExists, tempDir } from '@test-support';
+import { scanFolder } from './folder-scan.js';
 import {
+  assertSkillContent,
   readSkillFile,
   removeSkillVersion,
   setSkillTag,
   upsertSkillVersion,
   writeSkillFile,
 } from './skill-store.js';
+
+/**
+ * Directory links: Windows junctions need no extra privilege and `lstat` reports
+ * them as symbolic links; POSIX directory symlinks are created with `'dir'`.
+ * If the runtime cannot create one (e.g. Windows without junction support or a
+ * restricted container), the link-rejection cases are skipped instead of failing.
+ */
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+async function canLinkDirectories(): Promise<boolean> {
+  const root = await tempDir('skillink-link-probe-');
+  const target = path.join(root, 'target');
+  await mkdir(target, { recursive: true });
+  try {
+    await symlink(target, path.join(root, 'link'), directoryLinkType);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const supportsDirectoryLinks = await canLinkDirectories();
 
 async function setup(): Promise<SkillinkPaths> {
   return getSkillinkPaths(path.join(await tempDir('skillink-skill-store-'), 'home'));
@@ -180,5 +204,134 @@ describe('removeSkillVersion', () => {
     await expect(removeSkillVersion(paths, 'demo', '1.0.0')).resolves.toBeUndefined();
     expect((await readSkillFile(paths)).skills.demo).toBeUndefined();
     expect(await pathExists(paths.packageFile)).toBe(true);
+  });
+});
+
+describe('upsertSkillVersion metadata merging', () => {
+  it('lets a re-import override provided keys and keep the rest', async () => {
+    const paths = await setup();
+    await upsertSkillVersion(paths, {
+      name: 'demo',
+      version: '1.0.0',
+      integrity: 'sha512-1.0.0',
+      fileCount: 1,
+      size: 10,
+      metadata: { a: '1', b: 'keep' },
+    });
+    await upsertSkillVersion(paths, {
+      name: 'demo',
+      version: '1.1.0',
+      integrity: 'sha512-1.1.0',
+      fileCount: 1,
+      size: 10,
+      metadata: { c: '3' },
+    });
+    const versionDir = await seedVersionDir(paths, '1.0.0');
+
+    const result = await upsertSkillVersion(paths, {
+      name: 'demo',
+      version: '1.0.0',
+      integrity: 'sha512-1.0.0',
+      fileCount: 1,
+      size: 10,
+      metadata: { a: '2' },
+    });
+
+    expect(result).toEqual({ created: false });
+    const file = await readSkillFile(paths);
+    expect(file.skills.demo?.versions['1.0.0']?.metadata).toEqual({
+      a: '2',
+      b: 'keep',
+    });
+    // Other versions keep their own metadata.
+    expect(file.skills.demo?.versions['1.1.0']?.metadata).toEqual({ c: '3' });
+    // Display metadata lives only in the library skill.json: the version content
+    // directory has no snapshot file, so "library == version snapshot" holds by
+    // construction (this assertion guards against a future second writer).
+    expect(await pathExists(path.join(versionDir, 'skill.json'))).toBe(false);
+  });
+
+  it('keeps existing metadata when a re-import provides none', async () => {
+    const paths = await setup();
+    await upsertSkillVersion(paths, {
+      name: 'demo',
+      version: '1.0.0',
+      integrity: 'sha512-1.0.0',
+      fileCount: 1,
+      size: 10,
+      metadata: { a: '1' },
+    });
+
+    await expect(upsertDemo(paths)).resolves.toEqual({ created: false });
+    expect(
+      (await readSkillFile(paths)).skills.demo?.versions['1.0.0']?.metadata,
+    ).toEqual({ a: '1' });
+  });
+});
+
+describe.skipIf(!supportsDirectoryLinks)('directory link rejection', () => {
+  async function makeLinkedVersionDir(): Promise<{
+    versionDir: string;
+    externalDir: string;
+    paths: SkillinkPaths;
+  }> {
+    const root = await tempDir('skillink-linked-content-');
+    const externalDir = path.join(root, 'external');
+    await mkdir(externalDir, { recursive: true });
+    await writeFile(path.join(externalDir, 'SKILL.md'), '# external', 'utf8');
+
+    const paths = getSkillinkPaths(path.join(root, 'home'));
+    await mkdir(path.join(paths.libraryDir, 'demo'), { recursive: true });
+    const versionDir = getSkillDir(paths, 'demo', '1.0.0');
+    await symlink(externalDir, versionDir, directoryLinkType);
+
+    return { versionDir, externalDir, paths };
+  }
+
+  it('assertSkillContent rejects a version directory that is a link', async () => {
+    const { versionDir, externalDir, paths } = await makeLinkedVersionDir();
+
+    expect((await lstat(versionDir)).isSymbolicLink()).toBe(true);
+
+    await expect(
+      assertSkillContent(paths, 'demo', '1.0.0'),
+    ).rejects.toMatchObject({
+      code: 'UNSAFE_PATH',
+      details: expect.objectContaining({
+        name: 'demo',
+        version: '1.0.0',
+        path: versionDir,
+      }),
+    });
+
+    // The rejection must not touch the link target.
+    expect((await lstat(externalDir)).isDirectory()).toBe(true);
+  });
+
+  it('scanFolder rejects a root directory that is a link', async () => {
+    const root = await tempDir('skillink-linked-root-');
+    const externalDir = path.join(root, 'external');
+    await mkdir(externalDir, { recursive: true });
+    await writeFile(path.join(externalDir, 'SKILL.md'), '# external', 'utf8');
+    const linkedRoot = path.join(root, 'linked-root');
+    await symlink(externalDir, linkedRoot, directoryLinkType);
+
+    await expect(scanFolder(linkedRoot)).rejects.toMatchObject({
+      code: 'UNSAFE_PATH',
+      details: expect.objectContaining({ path: linkedRoot }),
+    });
+  });
+
+  it('scanFolder only follows a linked root when the caller opts in', async () => {
+    const root = await tempDir('skillink-linked-target-');
+    const externalDir = path.join(root, 'external');
+    await mkdir(externalDir, { recursive: true });
+    await writeFile(path.join(externalDir, 'SKILL.md'), '# external', 'utf8');
+    const linkedRoot = path.join(root, 'linked-root');
+    await symlink(externalDir, linkedRoot, directoryLinkType);
+
+    const scan = await scanFolder(linkedRoot, { allowRootLink: true });
+    expect(scan.kind).toBe('skill');
+    expect(scan.files.map((file) => file.relativePath)).toEqual(['SKILL.md']);
   });
 });

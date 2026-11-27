@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { SkillinkError } from '@skillink/shared';
+import { isNodeError } from './node-error.js';
 
 export type FolderKind = 'skill' | 'folder';
 
@@ -32,9 +33,17 @@ export interface ScanFolderOptions {
   maxFiles?: number;
   maxBytes?: number;
   maxDepth?: number;
+  /**
+   * Allow the scanned root to be a symbolic link or Windows junction. Sources
+   * must be real directories (the default), but linked target entries are
+   * legitimate project state and have to be followed when they are verified.
+   */
+  allowRootLink?: boolean;
 }
 
-export const DEFAULT_IMPORT_LIMITS: Required<ScanFolderOptions> = {
+export const DEFAULT_IMPORT_LIMITS: Required<
+  Omit<ScanFolderOptions, 'allowRootLink'>
+> = {
   maxFiles: 10_000,
   maxBytes: 512 * 1024 * 1024,
   maxDepth: 64,
@@ -60,6 +69,27 @@ export async function scanFolder(
   const directories: ScannedDirectory[] = [];
   let totalBytes = 0;
   let hasSkillMd = false;
+
+  // The root itself must be a real directory: a symbolic link or Windows
+  // junction here would make every later read follow the link out of the
+  // scanned tree. Callers that legitimately scan a linked root (linked target
+  // entries) opt out explicitly with `allowRootLink`. Missing roots keep the
+  // previous behaviour (readdir raises ENOENT) so callers' error handling does
+  // not change.
+  const rootInfo = await lstat(root).catch((error: unknown) => {
+    if (isNodeError(error) && error.code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  });
+
+  if (options.allowRootLink !== true && rootInfo?.isSymbolicLink()) {
+    throw new SkillinkError(
+      'UNSAFE_PATH',
+      `Source folder is a directory link (symbolic link or junction): ${root}`,
+      { path: root, relativePath: '' },
+    );
+  }
 
   async function walk(current: string, depth: number): Promise<void> {
     if (options.maxDepth !== undefined && depth > options.maxDepth) {

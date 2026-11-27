@@ -1,4 +1,4 @@
-import { rm, rmdir, stat } from 'node:fs/promises';
+import { lstat, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import {
   SkillFileSchema,
@@ -51,12 +51,23 @@ export async function assertSkillContent(
   version: string,
 ): Promise<string> {
   const directory = getSkillDir(paths, name, version);
-  const info = await stat(directory).catch((error: unknown) => {
+  // lstat, not stat: a library version directory that is a symbolic link or a
+  // Windows junction must be rejected instead of silently followed. Node reports
+  // junctions as symbolic links on Windows, so this is the portable predicate.
+  const info = await lstat(directory).catch((error: unknown) => {
     if (isNodeError(error) && error.code === 'ENOENT') {
       return undefined;
     }
     throw error;
   });
+
+  if (info?.isSymbolicLink()) {
+    throw new SkillinkError(
+      'UNSAFE_PATH',
+      `Skill content must not be a directory link (symbolic link or junction): ${name}@${version}`,
+      { name, version, path: directory },
+    );
+  }
 
   if (!info?.isDirectory()) {
     throw new SkillinkError(
@@ -66,14 +77,23 @@ export async function assertSkillContent(
     );
   }
 
-  const hasSkillMd = await stat(path.join(directory, 'SKILL.md'))
-    .then((entry) => entry.isFile())
-    .catch((error: unknown) => {
-      if (isNodeError(error) && error.code === 'ENOENT') {
-        return false;
-      }
-      throw error;
-    });
+  const skillMdPath = path.join(directory, 'SKILL.md');
+  const skillMd = await lstat(skillMdPath).catch((error: unknown) => {
+    if (isNodeError(error) && error.code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  });
+
+  if (skillMd?.isSymbolicLink()) {
+    throw new SkillinkError(
+      'UNSAFE_PATH',
+      `Skill content must not link SKILL.md (symbolic link or junction): ${name}@${version}`,
+      { name, version, path: skillMdPath },
+    );
+  }
+
+  const hasSkillMd = skillMd?.isFile() ?? false;
 
   if (!hasSkillMd) {
     throw new SkillinkError(
@@ -129,9 +149,13 @@ export async function upsertSkillVersion(
       skillEntry.description === undefined
         ? input.description
         : skillEntry.description;
+    // Display metadata is mutable skill-level information: a re-import shallowly
+    // merges into the existing values and the freshly provided keys win, while
+    // keys the caller did not provide are preserved. Only content identity
+    // (integrity/fileCount/size) is immutable for a published version.
     const nextMetadata = {
-      ...(input.metadata ?? {}),
       ...(existing.metadata ?? {}),
+      ...(input.metadata ?? {}),
     };
     const descriptionChanged =
       nextDescription !== undefined &&
