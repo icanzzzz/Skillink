@@ -2710,6 +2710,61 @@ button {
   color: var(--warn);
 }
 
+/* Apply rows that delete irrecoverable real content (B1). */
+.issue-row.is-destructive {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  padding: 5px 9px;
+  border: 1px solid var(--danger-line);
+  border-radius: 8px;
+  background: var(--danger-soft);
+}
+
+.issue-row.is-destructive + .issue-row {
+  margin-top: 4px;
+}
+
+.destructive-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--danger-line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.apply-op-previous {
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+/* Opt-in force switch for route removal (B5). */
+.route-force-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 10px 0 0;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.route-force-option input {
+  margin-top: 2px;
+}
+
+.route-force-hint {
+  margin-top: 6px;
+}
+
 .assign-target {
   display: flex;
   flex-wrap: wrap;

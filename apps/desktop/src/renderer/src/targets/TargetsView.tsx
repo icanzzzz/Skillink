@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   createEmptyPackageFile,
+  type ApplyOperation,
   type ApplyReport,
   type PackageFile,
   type StatusEntry,
@@ -11,6 +12,7 @@ import {
 } from '@skillink/shared';
 import { useConfirm } from '../Feedback.js';
 import { useI18n } from '../i18n.js';
+import { Modal } from '../Modal.js';
 import {
   AddTargetDialog,
   type AddTargetFormInput,
@@ -62,6 +64,129 @@ function operationKindLabel(kind: string, t: Translator['t']): string {
   return t(`apply.kind.${kind.replace(/-/g, '_')}`, {}, kind);
 }
 
+/**
+ * `destructive` comes from the apply plan: the existing entry is real content
+ * (a directory or a file) that gets replaced and cannot be restored. `skip` and
+ * `create-*` operations never remove anything, so they never show the flag.
+ */
+export function applyOperationDestructive(operation: ApplyOperation): boolean {
+  if (operation.destructive !== true) {
+    return false;
+  }
+  return operation.kind !== 'skip' && !operation.kind.startsWith('create-');
+}
+
+export function applyPreviousKindLabel(
+  operation: ApplyOperation,
+  t: Translator['t'],
+): string | null {
+  if (operation.previousKind === undefined) {
+    return null;
+  }
+  return t(
+    'targets.apply.previousKind',
+    { kind: operation.previousKind },
+    `previous: ${operation.previousKind}`,
+  );
+}
+
+/**
+ * Builds the route-remove payload. `force` is only added when the user asked
+ * for it — it scans `skillink route remove --force`, which skips validating
+ * the remaining route graph, so it must never be the default.
+ */
+export function routeRemoveInput(
+  targetId: string,
+  name: string,
+  force: boolean,
+): RouteRemoveFormInput {
+  return force ? { targetId, name, force: true } : { targetId, name };
+}
+
+export interface RemoveRouteDialogProps {
+  open: boolean;
+  busy?: boolean;
+  targetLabel: string;
+  name: string;
+  onClose: () => void;
+  onConfirm: (force: boolean) => void;
+}
+
+/**
+ * Removal dialog with an opt-in force switch. Unchecked (the default) keeps
+ * remaining-graph validation; checking it asks for a second confirmation in
+ * `TargetsView` before anything is dispatched.
+ */
+export function RemoveRouteDialog({
+  open,
+  busy = false,
+  targetLabel,
+  name,
+  onClose,
+  onConfirm,
+}: RemoveRouteDialogProps) {
+  const { t } = useI18n();
+  const [force, setForce] = useState(false);
+
+  return (
+    <Modal
+      open={open}
+      title={t('targets.actions.removeRoute')}
+      eyebrow={t('targets.routes.eyebrow')}
+      closeLabel={t('common.close')}
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            className="secondary"
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            className={force ? 'danger' : 'primary'}
+            type="button"
+            onClick={() => onConfirm(force)}
+            disabled={busy}
+          >
+            {force
+              ? t('targets.actions.forceRemoveRoute', {}, 'Force remove')
+              : t('targets.actions.removeRoute')}
+          </button>
+        </>
+      }
+    >
+      <p className="hint">
+        {t('targets.confirm.removeRoute', { name, target: targetLabel })}
+      </p>
+      <label className="route-force-option">
+        <input
+          type="checkbox"
+          checked={force}
+          disabled={busy}
+          onChange={(event) => setForce(event.target.checked)}
+        />
+        <span>
+          {t(
+            'targets.confirm.forceRouteLabel',
+            {},
+            'Force removal (skip the remaining route graph check)',
+          )}
+        </span>
+      </label>
+      <p className="hint route-force-hint">
+        {t(
+          'targets.confirm.forceRouteHint',
+          {},
+          'Only needed when the remaining routes no longer parse. Removing without validation skips that check and can leave a dangling entry behind.',
+        )}
+      </p>
+    </Modal>
+  );
+}
+
 const EMPTY_PACKAGES = createEmptyPackageFile();
 
 export function invokeTargetsAction(action?: () => void): void {
@@ -92,6 +217,11 @@ export function TargetsView({
   const [assigningTargetId, setAssigningTargetId] = useState<string | null>(
     null,
   );
+  const [removingRoute, setRemovingRoute] = useState<{
+    targetId: string;
+    name: string;
+    targetLabel: string;
+  } | null>(null);
 
   const assigningTarget =
     targets.find((target) => target.id === assigningTargetId) ?? null;
@@ -181,23 +311,43 @@ export function TargetsView({
     });
   }
 
-  async function removeRoute(
-    target: TargetRoute,
-    name: string,
-  ): Promise<void> {
-    const confirmed = await confirm({
-      title: t('targets.actions.removeRoute'),
-      message: t('targets.confirm.removeRoute', {
-        name,
-        target: target.label ?? target.id,
-      }),
-      confirmLabel: t('targets.actions.removeRoute'),
-      cancelLabel: t('common.cancel'),
-      tone: 'danger',
+  function removeRoute(target: TargetRoute, name: string): void {
+    setRemovingRoute({
+      targetId: target.id,
+      name,
+      targetLabel: target.label ?? target.id,
     });
-    if (confirmed) {
-      onRemoveRoute?.({ targetId: target.id, name });
+  }
+
+  async function confirmRemoveRoute(force: boolean): Promise<void> {
+    if (removingRoute === null) {
+      return;
     }
+
+    const { targetId, name, targetLabel } = removingRoute;
+    if (force) {
+      const confirmed = await confirm({
+        title: t(
+          'targets.confirm.forceRemoveRouteTitle',
+          {},
+          'Remove without validating the remaining routes?',
+        ),
+        message: t(
+          'targets.confirm.forceRemoveRoute',
+          { name, target: targetLabel },
+          `Forcing removes ${name} from ${targetLabel} even when the remaining routes no longer parse. That validation is skipped, so a broken route file can be left behind.`,
+        ),
+        confirmLabel: t('targets.actions.forceRemoveRoute', {}, 'Force remove'),
+        cancelLabel: t('common.cancel'),
+        tone: 'danger',
+      });
+      if (!confirmed) {
+        return;
+      }
+    }
+
+    setRemovingRoute(null);
+    onRemoveRoute?.(routeRemoveInput(targetId, name, force));
   }
 
   const statusByTarget = new Map<string, StatusEntry[]>();
@@ -295,7 +445,7 @@ export function TargetsView({
                 }
                 onRemoveRoute={
                   onRemoveRoute
-                    ? (name) => void removeRoute(target, name)
+                    ? (name) => removeRoute(target, name)
                     : undefined
                 }
               />
@@ -331,16 +481,40 @@ export function TargetsView({
               ? ` · ${t('targets.apply.ok')}`
               : ` · ${t('targets.apply.needsAttention')}`}
           </p>
-          {applyReport.operations.map((operation, index) => (
-            <div
-              className="issue-row"
-              key={`${operation.kind}-${operation.name ?? operation.targetId}-${index}`}
-            >
-              <code>{operationKindLabel(operation.kind, t)}</code>
-              <span>{operation.name ?? operation.targetId}</span>
-              <span className="path-value">{operation.path}</span>
-            </div>
-          ))}
+          {applyReport.operations.map((operation, index) => {
+            const destructive = applyOperationDestructive(operation);
+            const previous = applyPreviousKindLabel(operation, t);
+            return (
+              <div
+                className={destructive ? 'issue-row is-destructive' : 'issue-row'}
+                data-destructive={destructive ? 'true' : undefined}
+                key={`${operation.kind}-${operation.name ?? operation.targetId}-${index}`}
+              >
+                <code>{operationKindLabel(operation.kind, t)}</code>
+                <span>{operation.name ?? operation.targetId}</span>
+                <span className="path-value">{operation.path}</span>
+                {destructive ? (
+                  <span
+                    className="destructive-flag"
+                    title={t(
+                      'targets.apply.destructiveDetail',
+                      {},
+                      'The existing real directory or file is replaced; its content cannot be restored.',
+                    )}
+                  >
+                    {t(
+                      'targets.apply.destructive',
+                      {},
+                      'deletes a real directory/file — cannot be restored',
+                    )}
+                  </span>
+                ) : null}
+                {previous === null ? null : (
+                  <span className="apply-op-previous">{previous}</span>
+                )}
+              </div>
+            );
+          })}
         </section>
       ) : null}
 
@@ -359,6 +533,20 @@ export function TargetsView({
         packages={packages}
         onClose={() => setAssigningTargetId(null)}
         onAssign={onRouteAdd}
+      />
+
+      <RemoveRouteDialog
+        key={
+          removingRoute === null
+            ? 'route-remove-idle'
+            : `${removingRoute.targetId}:${removingRoute.name}`
+        }
+        open={removingRoute !== null}
+        busy={busy}
+        targetLabel={removingRoute?.targetLabel ?? ''}
+        name={removingRoute?.name ?? ''}
+        onClose={() => setRemovingRoute(null)}
+        onConfirm={(force) => void confirmRemoveRoute(force)}
       />
     </main>
   );

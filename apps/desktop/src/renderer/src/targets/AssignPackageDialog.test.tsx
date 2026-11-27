@@ -46,12 +46,20 @@ describe('AssignPackageDialog', () => {
     );
   });
 
-  it('marks assigned packages and previews the selected version', () => {
+  it('keeps assigned packages selectable, marked with their requested version', () => {
     const assigned = renderAssign({
       target: { ...target, packages: { frontend: pinned('1.0.0') } },
     });
     expect(assigned).toContain('already assigned');
-    expect(assigned).toMatch(/<button[^>]*class="picker-option"[^>]*disabled="">/);
+    expect(assigned).toContain('already assigned · 1.0.0');
+    // Being assigned must not disable the row: re-picking it is how the
+    // requested version gets changed (B5).
+    expect(assigned).not.toMatch(
+      /<button[^>]*class="picker-option"[^>]*disabled=""/,
+    );
+    expect(assigned).toMatch(
+      /<button class="picker-option" type="button" aria-pressed="(?:true|false)"/,
+    );
     expect(assigned).toContain('>frontend</span>');
 
     const preview = renderAssign({
@@ -61,6 +69,40 @@ describe('AssignPackageDialog', () => {
     expect(preview).toContain('2 skills directly');
     expect(preview).toContain('1 packages already assigned');
     expect(preview).toContain('latest → 1.2.0');
+  });
+
+  it('opens an already-assigned package on its current requested version', () => {
+    const frontendOnly: PackageFile = {
+      schemaVersion: 2,
+      packages: { frontend: packages.packages.frontend! },
+    };
+    const html = renderAssign({
+      target: { ...target, packages: { frontend: pinned('1.0.0') } },
+      packages: frontendOnly,
+    });
+
+    // The version selector still exposes every choice, starting on the
+    // currently requested 1.0.0 rather than the library default 1.2.0.
+    expect(html).toMatch(/<option value="1\.0\.0"[^>]*selected/);
+    expect(html).toMatch(/<option value="1\.2\.0"/);
+    expect(html).toContain('latest → 1.2.0');
+    expect(html).not.toMatch(
+      /<button class="primary" type="submit" form="assign-package-form" disabled=""/,
+    );
+  });
+
+  it('keeps a stored range request visible instead of snapping to the default', () => {
+    const frontendOnly: PackageFile = {
+      schemaVersion: 2,
+      packages: { frontend: packages.packages.frontend! },
+    };
+    const html = renderAssign({
+      target: { ...target, packages: { frontend: pinned('^1.0.0') } },
+      packages: frontendOnly,
+    });
+
+    expect(html).toMatch(/<option value="\^1\.0\.0"[^>]*selected/);
+    expect(html).toMatch(/<option value="1\.2\.0"/);
   });
 
   it('offers package candidates as buttons that show only names and tags', () => {

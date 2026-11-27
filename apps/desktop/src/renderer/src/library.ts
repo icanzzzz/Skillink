@@ -1,5 +1,9 @@
 import type { PackageEntry, PackageFile, SkillEntry, SkillFile } from '@skillink/shared';
-import { sortVersionsDesc, suggestNextVersion } from '@skillink/shared';
+import {
+  preferredVersion,
+  sortVersionsDesc,
+  suggestNextVersion,
+} from '@skillink/shared';
 
 export interface VersionChoice {
   value: string;
@@ -21,6 +25,11 @@ export interface PackageOption extends LibraryOption {
   skillCount: Record<string, number>;
 }
 
+/**
+ * Documented default-version precedence (ARCHITECTURE §7.2): the version the
+ * `latest` tag points at, else the highest stable release, else the highest
+ * prerelease. `preferredVersion` is shared with the CLI so both surfaces agree.
+ */
 function latestVersionOf(
   tags: Record<string, string>,
   versions: readonly string[],
@@ -29,7 +38,7 @@ function latestVersionOf(
   if (tagged !== undefined && versions.includes(tagged)) {
     return tagged;
   }
-  return sortVersionsDesc(versions)[0] ?? null;
+  return preferredVersion(versions);
 }
 
 function baseOption(

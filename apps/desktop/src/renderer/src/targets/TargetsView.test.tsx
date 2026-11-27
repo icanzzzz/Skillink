@@ -1,9 +1,16 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { TargetRoute } from '@skillink/shared';
+import type { ApplyOperation, TargetRoute, Translator } from '@skillink/shared';
 import { renderWithMessages } from '../i18n.test-utils.js';
 import { AddTargetDialog } from './AddTargetDialog.js';
-import { TargetsView, invokeTargetsAction } from './TargetsView.js';
+import {
+  RemoveRouteDialog,
+  TargetsView,
+  applyOperationDestructive,
+  applyPreviousKindLabel,
+  invokeTargetsAction,
+  routeRemoveInput,
+} from './TargetsView.js';
 
 const target: TargetRoute = {
   id: 'project-a',
@@ -23,7 +30,11 @@ const secondTarget: TargetRoute = {
   packages: {},
 };
 
-function operation(kind: 'create-link' | 'create-copy' | 'replace-copy', name: string) {
+function operation(
+  kind: ApplyOperation['kind'],
+  name: string,
+  extra: Partial<Pick<ApplyOperation, 'previousKind' | 'destructive'>> = {},
+): ApplyOperation {
   return {
     kind,
     targetId: 'project-a',
@@ -31,6 +42,7 @@ function operation(kind: 'create-link' | 'create-copy' | 'replace-copy', name: s
     name,
     version: '1.0.0',
     path: `C:/Projects/ProjectA/skills/${name}`,
+    ...extra,
   };
 }
 
@@ -136,5 +148,117 @@ describe('TargetsView', () => {
     expect(linkHtml).not.toContain('Switch to link');
     expect(copyHtml).toContain('Switch to link');
     expect(copyHtml).not.toContain('Switch to copy');
+  });
+
+  it('flags destructive apply rows and never skip or create operations', () => {
+    const html = renderToStaticMarkup(
+      <TargetsView
+        targets={[]}
+        applyReport={{
+          dryRun: true,
+          ok: true,
+          operations: [
+            operation('replace-link', 'pdf', {
+              previousKind: 'directory',
+              destructive: true,
+            }),
+            operation('create-link', 'review'),
+            operation('skip', 'slides', { previousKind: 'missing' }),
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain('class="issue-row is-destructive"');
+    expect(html).toContain('data-destructive="true"');
+    expect(html).toContain('deletes a real directory/file');
+    expect(html).toContain('cannot be restored');
+    expect(html).toContain('previous: directory');
+    expect(html).toContain('previous: missing');
+    // Only the replace row carries the flag; create/skip stay plain.
+    expect(html.match(/data-destructive="true"/g)).toHaveLength(1);
+    expect(html.match(/class="issue-row"/g)).toHaveLength(2);
+  });
+
+  it('treats the destructive flag as display-only on real replacements', () => {
+    expect(
+      applyOperationDestructive(
+        operation('replace-copy', 'slides', { destructive: true }),
+      ),
+    ).toBe(true);
+    expect(
+      applyOperationDestructive(
+        operation('replace-link', 'pdf', { destructive: true }),
+      ),
+    ).toBe(true);
+    expect(applyOperationDestructive(operation('replace-copy', 'slides'))).toBe(
+      false,
+    );
+    // Defensive: skip/create operations must never look destructive, even if a
+    // plan sets the flag by mistake.
+    expect(
+      applyOperationDestructive(operation('skip', 'slides', { destructive: true })),
+    ).toBe(false);
+    expect(
+      applyOperationDestructive(
+        operation('create-link', 'pdf', { destructive: true }),
+      ),
+    ).toBe(false);
+    expect(
+      applyOperationDestructive(
+        operation('create-target', 'new', { destructive: true }),
+      ),
+    ).toBe(false);
+  });
+
+  it('renders the previous-kind note only when the plan carries one', () => {
+    const translate = ((
+      key: string,
+      _params?: Record<string, string | number>,
+      fallback?: string,
+    ) => fallback ?? key) as Translator['t'];
+
+    expect(
+      applyPreviousKindLabel(operation('create-link', 'pdf'), translate),
+    ).toBeNull();
+    expect(
+      applyPreviousKindLabel(
+        operation('replace-copy', 'slides', { previousKind: 'file' }),
+        translate,
+      ),
+    ).toBe('previous: file');
+  });
+
+  it('offers a route removal dialog whose force switch is off by default', () => {
+    const dialog = renderToStaticMarkup(
+      <RemoveRouteDialog
+        open
+        targetLabel="Project A"
+        name="frontend"
+        onClose={() => undefined}
+        onConfirm={() => undefined}
+      />,
+    );
+
+    expect(dialog).toContain('Remove package');
+    expect(dialog).toContain('Project A');
+    expect(dialog).toContain('route-force-option');
+    expect(dialog).toContain('type="checkbox"');
+    expect(dialog).not.toMatch(/type="checkbox"[^>]*checked/);
+    expect(dialog).toContain('Force removal (skip the remaining route graph check)');
+    expect(dialog).toContain('skips that check');
+    expect(dialog).toMatch(/<button class="primary" type="button">Remove route<\/button>/);
+    expect(dialog).not.toContain('class="danger"');
+  });
+
+  it('builds the route-remove payload with force only when asked', () => {
+    const plain = routeRemoveInput('project-a', 'frontend', false);
+    expect(plain).toEqual({ targetId: 'project-a', name: 'frontend' });
+    expect('force' in plain).toBe(false);
+    expect(routeRemoveInput('project-a', 'frontend', true)).toEqual({
+      targetId: 'project-a',
+      name: 'frontend',
+      force: true,
+    });
   });
 });

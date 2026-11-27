@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PackageFile, TargetRoute } from '@skillink/shared';
 import {
   packageOptions,
@@ -8,14 +8,16 @@ import {
 import { Modal } from '../Modal.js';
 import { useI18n } from '../i18n.js';
 import {
-  EMPTY_ROUTE_DRAFT,
-  createRouteDraft,
+  buildRouteDraft,
   routeDraftIssue,
+  routeDraftKey,
   selectRoutePackage,
   setRouteRequested,
+  syncRouteDraft,
   toRouteAddInput,
   type RouteAddFormInput,
   type RouteDraft,
+  type RouteDraftSyncState,
 } from './route-draft.js';
 
 export interface AssignPackageDialogProps {
@@ -27,21 +29,6 @@ export interface AssignPackageDialogProps {
   onAssign?: (
     input: RouteAddFormInput,
   ) => Promise<boolean | void> | boolean | void;
-}
-
-function buildDraft(
-  target: TargetRoute | null,
-  packages: PackageFile,
-): RouteDraft {
-  if (!target) {
-    return EMPTY_ROUTE_DRAFT;
-  }
-
-  return createRouteDraft(
-    target.id,
-    packageOptions(packages),
-    Object.keys(target.packages),
-  );
 }
 
 function previewCount(
@@ -78,27 +65,74 @@ export function AssignPackageDialog({
   const options = packageOptions(packages);
   const targetId = target?.id ?? null;
   const assigned = target ? Object.keys(target.packages) : [];
+  const draftKey = routeDraftKey(open, targetId);
   const [draft, setDraft] = useState<RouteDraft>(() =>
-    buildDraft(target, packages),
+    buildRouteDraft(target, packages),
   );
 
+  // Background refreshes hand the dialog a brand-new `packages` object on every
+  // snapshot. Reading target/packages through refs keeps them out of the reset
+  // dependency list, so an in-flight selection survives a refresh while opening
+  // the dialog or switching targets still restarts it (ARCHITECTURE §7.2).
+  const appliedKeyRef = useRef<string | null>(draftKey);
+  const draftRef = useRef<RouteDraft>(draft);
+  draftRef.current = draft;
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const packagesRef = useRef(packages);
+  packagesRef.current = packages;
+
   useEffect(() => {
-    if (open) {
-      setDraft(buildDraft(target, packages));
+    const previous: RouteDraftSyncState = {
+      key: appliedKeyRef.current,
+      draft: draftRef.current,
+    };
+    const next = syncRouteDraft(previous, {
+      open,
+      targetId,
+      target: targetRef.current,
+      packages: packagesRef.current,
+    });
+    appliedKeyRef.current = next.key;
+    if (next.reset) {
+      setDraft(next.draft);
     }
-    // Only a new target or a refreshed package library resets the selection.
-  }, [open, targetId, packages]);
+  }, [open, targetId]);
 
   const selected = options.find((option) => option.name === draft.name);
   const choices = selected ? versionChoices(selected, true) : [];
-  const issue = routeDraftIssue(draft, assigned);
+  // A stored request can be a range (`^1.0.0`) or a tag that no longer
+  // resolves. Keep it selectable so the field shows the current value instead
+  // of silently snapping to the first option.
+  const choiceList =
+    selected && draft.requested !== '' &&
+    !choices.some((choice) => choice.value === draft.requested)
+      ? [
+          { value: draft.requested, label: draft.requested, kind: 'version' as const },
+          ...choices,
+        ]
+      : choices;
+  const issue = routeDraftIssue(draft);
+  // A refresh can drop the package the user had selected; without this guard
+  // the stale name would be submitted and rejected by the CLI.
+  const staleSelection = draft.name !== '' && selected === undefined;
   const count = previewCount(selected, draft.requested);
-  const canAssign = options.length > 0 && issue === null && !busy;
+  const canAssign =
+    options.length > 0 && issue === null && !staleSelection && !busy;
+
+  function requestedOf(name: string): string | undefined {
+    const requested = target?.packages[name]?.requested;
+    return requested === undefined || requested === '' ? undefined : requested;
+  }
 
   function choosePackage(name: string): void {
     const option = options.find((candidate) => candidate.name === name);
     if (option) {
-      setDraft((current) => selectRoutePackage(current, option));
+      // Already-assigned packages stay selectable: picking one carries its
+      // current requested version over so the version field can be changed.
+      setDraft((current) =>
+        selectRoutePackage(current, option, requestedOf(option.name)),
+      );
     }
   }
 
@@ -165,6 +199,7 @@ export function AssignPackageDialog({
               {options.map((option) => {
                 const already = assigned.includes(option.name);
                 const active = draft.name === option.name;
+                const currentRequested = requestedOf(option.name);
                 return (
                   <li key={option.name}>
                     <button
@@ -172,7 +207,7 @@ export function AssignPackageDialog({
                       type="button"
                       aria-pressed={active}
                       data-autofocus={active ? 'true' : undefined}
-                      disabled={busy || already}
+                      disabled={busy}
                       onClick={() => choosePackage(option.name)}
                     >
                       <span className="picker-option-name">{option.name}</span>
@@ -187,6 +222,9 @@ export function AssignPackageDialog({
                       {already ? (
                         <em className="picker-option-note">
                           {t('targets.assign.alreadyAssigned')}
+                          {currentRequested === undefined
+                            ? null
+                            : ` · ${currentRequested}`}
                         </em>
                       ) : null}
                     </button>
@@ -205,15 +243,25 @@ export function AssignPackageDialog({
                   setRouteRequested(current, event.target.value),
                 )
               }
-              disabled={busy || choices.length === 0}
+              disabled={busy || choiceList.length === 0}
             >
-              {choices.map((choice) => (
+              {choiceList.map((choice) => (
                 <option value={choice.value} key={choice.value}>
                   {choice.label}
                 </option>
               ))}
             </select>
           </label>
+
+          {staleSelection ? (
+            <p className="hint field-wide">
+              {t(
+                'targets.assign.staleSelection',
+                {},
+                'The selected package is no longer in the library. Pick another package to set a requested version.',
+              )}
+            </p>
+          ) : null}
 
           <p className="assign-preview field-wide">
             {count === null

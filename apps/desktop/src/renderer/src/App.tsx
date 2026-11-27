@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   ApplyReport,
   ControlPlaneState,
@@ -23,7 +23,7 @@ import type {
   TargetRemoveRequest,
 } from '../../ipc-schemas.js';
 import type { DesktopApi, DesktopSnapshot } from '../../shared.js';
-import { loadWorkspace } from './workspace-loader.js';
+import { loadWorkspace, type WorkspaceLoad } from './workspace-loader.js';
 import { ControlPlaneDialog } from './ControlPlaneDialog.js';
 import { DoctorView } from './DoctorView.js';
 import { useToast } from './Feedback.js';
@@ -111,6 +111,56 @@ export interface AppProps {
   api?: DesktopApi;
 }
 
+export interface RefreshSink {
+  commit(load: WorkspaceLoad): void;
+  fail(message: string, options: { clearSnapshot: boolean }): void;
+}
+
+export interface RefreshInput {
+  api?: Pick<DesktopApi, 'getControlPlanes' | 'getSnapshot'>;
+  generation: { current: number };
+  bridgeUnavailableMessage: string;
+  sink: RefreshSink;
+}
+
+/**
+ * Runs one workspace refresh and writes its outcome only while it is still the
+ * newest refresh. A generation is taken at entry and re-checked after every
+ * await; a superseded run is dropped instead of queued, so a slow response can
+ * never overwrite the state of a control plane that was selected later.
+ */
+export async function runRefresh(input: RefreshInput): Promise<void> {
+  const generation = ++input.generation.current;
+  const isCurrent = (): boolean => generation === input.generation.current;
+
+  if (!input.api) {
+    if (!isCurrent()) {
+      return;
+    }
+    input.sink.fail(input.bridgeUnavailableMessage, { clearSnapshot: false });
+    return;
+  }
+
+  try {
+    const result = await loadWorkspace(input.api, {
+      isStale: () => !isCurrent(),
+    });
+    if (!isCurrent()) {
+      return;
+    }
+    input.sink.commit(result);
+  } catch (cause) {
+    // A stale failure belongs to a generation that is no longer on screen: it
+    // must not clear the fresher snapshot or write an error for it.
+    if (!isCurrent()) {
+      return;
+    }
+    input.sink.fail(cause instanceof Error ? cause.message : String(cause), {
+      clearSnapshot: true,
+    });
+  }
+}
+
 export function App({ api }: AppProps) {
   const client =
     api ?? (typeof window !== 'undefined' ? window.skillink : undefined);
@@ -128,27 +178,29 @@ export function App({ api }: AppProps) {
   const [controlPlaneState, setControlPlaneState] =
     useState<ControlPlaneState | null>(null);
   const [controlPlaneOpen, setControlPlaneOpen] = useState(false);
+  const generationRef = useRef(0);
 
-  async function refresh(): Promise<void> {
-    if (!client) {
-      const message = t('app.errors.bridgeUnavailable');
-      setError(message);
-      setSnapshotError(message);
-      return;
-    }
-
-    try {
-      const result = await loadWorkspace(client);
-      setControlPlaneState(result.controlPlanes);
-      setSnapshot(result.snapshot);
-      setError(result.error);
-      setSnapshotError(result.snapshot === null ? result.error : null);
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      setSnapshot(null);
-      setError(message);
-      setSnapshotError(message);
-    }
+  function refresh(): Promise<void> {
+    return runRefresh({
+      api: client,
+      generation: generationRef,
+      bridgeUnavailableMessage: t('app.errors.bridgeUnavailable'),
+      sink: {
+        commit: (result) => {
+          setControlPlaneState(result.controlPlanes);
+          setSnapshot(result.snapshot);
+          setError(result.error);
+          setSnapshotError(result.snapshot === null ? result.error : null);
+        },
+        fail: (message, { clearSnapshot }) => {
+          if (clearSnapshot) {
+            setSnapshot(null);
+          }
+          setError(message);
+          setSnapshotError(message);
+        },
+      },
+    });
   }
 
   function reloadRuntimeStatus(): void {
@@ -168,6 +220,9 @@ export function App({ api }: AppProps) {
   }, []);
 
   async function handleControlPlaneChanged(): Promise<void> {
+    // Invalidate every in-flight refresh before requesting the switched
+    // control plane's data; late responses from the old one are dropped.
+    generationRef.current += 1;
     setGcReport(null);
     setApplyReport(null);
     setSnapshot(null);

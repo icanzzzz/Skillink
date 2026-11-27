@@ -44,6 +44,17 @@ function taggedSkill(latest: string): SkillFile {
   };
 }
 
+function versionedSkill(...versions: string[]): SkillFile {
+  return {
+    schemaVersion: 2,
+    skills: {
+      mixed: {
+        versions: Object.fromEntries(versions.map((entry) => [entry, version()])),
+      },
+    },
+  };
+}
+
 describe('library options', () => {
   it('lists skill options sorted by name with descending versions', () => {
     const options = skillOptions(skills);
@@ -64,9 +75,24 @@ describe('library options', () => {
     expect(suggestVersionFor(packages, 'missing')).toBe('1.0.0');
   });
 
-  it('prefers a valid latest tag and ignores a missing one', () => {
+  it('prefers the latest tag, then the highest stable version, then the highest prerelease', () => {
+    // 1) tags.latest wins even when a higher version exists in the library.
     expect(skillOptions(taggedSkill('1.0.0'))[0]?.latestVersion).toBe('1.0.0');
+    // A tag pointing at a version that is gone is ignored.
     expect(skillOptions(taggedSkill('9.9.9'))[0]?.latestVersion).toBe('2.0.0');
+
+    // 2) no usable tag: the highest stable release wins over a newer prerelease.
+    expect(skillOptions(versionedSkill('2.0.0-rc.1', '1.0.0'))[0]?.latestVersion).toBe('1.0.0');
+    expect(skillOptions(versionedSkill('3.0.0-beta.2', '2.1.0'))[0]?.latestVersion).toBe('2.1.0');
+
+    // 3) nothing stable: the highest prerelease is the default.
+    expect(
+      skillOptions(versionedSkill('2.0.0-rc.1', '2.0.0-rc.2', '1.5.0-beta.1'))[0]
+        ?.latestVersion,
+    ).toBe('2.0.0-rc.2');
+    expect(defaultRequested(skillOptions(versionedSkill('1.0.0-alpha.1'))[0]!)).toBe(
+      '1.0.0-alpha.1',
+    );
   });
 
   it('builds version choices with tags first when enabled', () => {
