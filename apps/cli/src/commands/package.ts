@@ -25,7 +25,7 @@ export function registerPackageCommands(
       .alias('ls')
       .description('List package compositions'),
   ).action(async (options: { json?: boolean }) => {
-    const paths = await runtime.ensureHome();
+    const paths = await runtime.readPaths();
     const file = await readPackageFile(paths);
 
     if (options.json) {
@@ -88,6 +88,11 @@ export function registerPackageCommands(
       ) => {
         const paths = runtime.paths();
         const parsed = parseSpec(spec);
+        // Resolve the operands before the mutation: an invalid or conflicting
+        // spec is a usage error and must not enter the write path (home lock,
+        // bootstrap, commit).
+        const skills = collectSpecs(options.skill);
+        const packages = collectSpecs(options.package);
         const created = await runtime.mutate(
           paths,
           'package create',
@@ -100,8 +105,8 @@ export function registerPackageCommands(
               name: parsed.name,
               version: parsed.version,
               description: options.description,
-              skills: collectSpecs(options.skill),
-              packages: collectSpecs(options.package),
+              skills,
+              packages,
             });
           },
         );

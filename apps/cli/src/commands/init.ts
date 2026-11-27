@@ -1,8 +1,20 @@
+import { stat } from 'node:fs/promises';
 import type { Command } from 'commander';
 import { addControlPlane, ensureDirectories, migrateV1ToV2 } from '@skillink/core';
 import { initializeHome } from '../bootstrap.js';
 import { printJson } from '../cli-context.js';
 import type { CommandRuntime } from '../command-runtime.js';
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  return stat(targetPath)
+    .then(() => true)
+    .catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return false;
+      }
+      throw error;
+    });
+}
 
 export function registerInitCommands(
   program: Command,
@@ -51,6 +63,29 @@ export function registerMigrateCommands(
     .option('--json', 'Print machine-readable JSON')
     .action(async (options: { json?: boolean }) => {
       const paths = runtime.paths();
+
+      // `migrate` is not implicit initialization. Without a v1 `skills.json`
+      // there is nothing to migrate, so return the same no-op result
+      // `migrateV1ToV2` produces instead of entering the mutation channel, which
+      // would bootstrap the control plane, take the home lock and commit before
+      // reporting `{ migrated: false }`.
+      if (!(await pathExists(paths.skillsFile))) {
+        if (options.json) {
+          printJson(context, {
+            ok: true,
+            home: paths.home,
+            migrated: false,
+            skillCount: 0,
+            packageCount: 0,
+            targetCount: 0,
+          });
+          return;
+        }
+
+        context.stdout('No v1 skills.json found.');
+        return;
+      }
+
       const result = await runtime.mutate(
         paths,
         'migrate',

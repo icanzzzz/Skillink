@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { getSkillinkPaths } from '@skillink/shared';
 import { tempDir } from '@test-support';
-import { ensureControlRepo, ensureSkillsRepo, gitAddAll, gitCheckoutPaths, gitCommit, gitHead, gitLog, gitPathHistory, gitResolveCommit, gitShowFile, gitShowJson, gitStagedFiles, gitStatus, isGitAvailable } from './git.js';
+import { ensureControlRepo, ensureSkillsRepo, gitAddAll, gitAddPaths, gitCheckoutPaths, gitCommit, gitHead, gitLog, gitPathHistory, gitResetSoft, gitResolveCommit, gitShowFile, gitShowJson, gitStagedFiles, gitStatus, isGitAvailable } from './git.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -167,5 +167,86 @@ describe.skipIf(!(await isGitAvailable()))('git module', () => {
     const body = await gitOutput(paths.home, ['log', '-1', '--pretty=%B']);
     expect(body).not.toContain('HIJACKED');
     expect(body).toBe(message);
+  });
+
+  it('stages only the requested paths and never falls back to git add -A', async () => {
+    const paths = getSkillinkPaths(await tempDir('skillink-git-'));
+    await ensureControlRepo(paths);
+    await writeFile(paths.routeFile, '{"schemaVersion":2,"targets":[]}', 'utf8');
+    await gitAddAll(paths, 'control');
+    await gitCommit(paths, 'control', 'skillink(init): baseline');
+
+    await writeFile(paths.routeFile, '{"schemaVersion":2,"targets":[1]}', 'utf8');
+    await writeFile(path.join(paths.home, 'notes.txt'), 'hand written', 'utf8');
+
+    await gitAddPaths(paths, 'control', ['route.json']);
+
+    expect(await gitStagedFiles(paths, 'control')).toEqual(['route.json']);
+    expect(await gitStatus(paths, 'control', ['notes.txt'])).toEqual([
+      '?? notes.txt',
+    ]);
+  });
+
+  it('rejects gitAddPaths without a pathspec instead of staging everything', async () => {
+    const paths = getSkillinkPaths(await tempDir('skillink-git-'));
+    await ensureControlRepo(paths);
+    await writeFile(paths.routeFile, '{}', 'utf8');
+
+    await expect(gitAddPaths(paths, 'control', [])).rejects.toMatchObject({
+      code: 'IO_ERROR',
+      message: expect.stringMatching(/git add -A/),
+    });
+    expect(await gitStagedFiles(paths, 'control')).toEqual([]);
+  });
+
+  it('resets --soft to a previous commit and keeps the working tree', async () => {
+    const paths = getSkillinkPaths(await tempDir('skillink-git-'));
+    await ensureSkillsRepo(paths);
+    const skillDir = path.join(paths.libraryDir, 'pdf', '1.0.0');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(path.join(skillDir, 'SKILL.md'), '# pdf v1', 'utf8');
+    await gitAddAll(paths, 'skills');
+    const first = await gitCommit(paths, 'skills', 'skillink(skills): add pdf');
+
+    await writeFile(path.join(skillDir, 'SKILL.md'), '# pdf v2', 'utf8');
+    await writeFile(path.join(skillDir, 'NOTES.md'), 'notes', 'utf8');
+    await gitAddAll(paths, 'skills');
+    const second = await gitCommit(
+      paths,
+      'skills',
+      'skillink(skills): update pdf',
+    );
+    expect(second).not.toBe(first);
+
+    await gitResetSoft(paths, 'skills', first);
+
+    expect(await gitHead(paths, 'skills')).toBe(first);
+    expect(await readFile(path.join(skillDir, 'SKILL.md'), 'utf8')).toBe(
+      '# pdf v2',
+    );
+    expect(await readFile(path.join(skillDir, 'NOTES.md'), 'utf8')).toBe(
+      'notes',
+    );
+    const staged = await gitStagedFiles(paths, 'skills');
+    expect(staged).toHaveLength(2);
+    expect(staged).toEqual(
+      expect.arrayContaining(['pdf/1.0.0/NOTES.md', 'pdf/1.0.0/SKILL.md']),
+    );
+  });
+
+  it('reports a failed soft reset with a recovery command', async () => {
+    const paths = getSkillinkPaths(await tempDir('skillink-git-'));
+    await ensureSkillsRepo(paths);
+    await writeFile(path.join(paths.libraryDir, 'README.md'), 'x', 'utf8');
+    await gitAddAll(paths, 'skills');
+    const head = await gitCommit(paths, 'skills', 'skillink(skills): baseline');
+
+    await expect(
+      gitResetSoft(paths, 'skills', 'f'.repeat(40)),
+    ).rejects.toMatchObject({
+      code: 'GIT_COMMAND_FAILED',
+      message: expect.stringContaining('reset --soft'),
+    });
+    expect(await gitHead(paths, 'skills')).toBe(head);
   });
 });

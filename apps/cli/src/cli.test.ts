@@ -1,4 +1,12 @@
-import { lstat, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -666,4 +674,130 @@ describe.skipIf(!gitReady)('CLI', () => {
     expect(await run(['locale', 'install', invalidPack])).toBe(1);
     expect(ctx.err.join('\n')).toContain('LANGUAGE_PACK_INVALID');
   });
+});
+
+interface ReadOnlyCommandCase {
+  name: string;
+  argv: string[];
+  json: unknown;
+  text: string;
+}
+
+const readOnlyCommands: ReadOnlyCommandCase[] = [
+  {
+    name: 'skill list',
+    argv: ['skill', 'list'],
+    json: { schemaVersion: 2, skills: {} },
+    text: 'No skills.',
+  },
+  {
+    name: 'package list',
+    argv: ['package', 'list'],
+    json: { schemaVersion: 2, packages: {} },
+    text: 'No packages.',
+  },
+  {
+    name: 'target list',
+    argv: ['target', 'list'],
+    json: [],
+    text: 'No targets.',
+  },
+  {
+    name: 'route list',
+    argv: ['route', 'list'],
+    json: { schemaVersion: 2, targets: [] },
+    text: 'No routes.',
+  },
+  {
+    name: 'status',
+    argv: ['status'],
+    json: { healthy: true, entries: [] },
+    text: 'No routes.\nhealthy',
+  },
+  {
+    name: 'doctor',
+    argv: ['doctor'],
+    json: { ok: true, issues: [] },
+    text: 'healthy',
+  },
+];
+
+// §7.1: a read-only command must not produce side effects, so none of these may
+// create the control-plane layout on a home that does not exist yet.
+describe('read-only commands never initialize the control plane', () => {
+  it.each(readOnlyCommands)(
+    '$name prints empty human output on a missing home and creates nothing',
+    async (command) => {
+      const home = path.join(await tempDir('skillink-readonly-'), 'home');
+      const ctx = cliContext(home);
+
+      expect(await runCli([...command.argv], ctx)).toBe(0);
+      expect(ctx.out.join('\n')).toBe(command.text);
+      expect(ctx.err.join('\n')).toBe('');
+      await expect(readdir(home)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it.each(readOnlyCommands)(
+    '$name prints empty JSON on a missing home and creates nothing',
+    async (command) => {
+      const home = path.join(await tempDir('skillink-readonly-'), 'home');
+      const ctx = cliContext(home);
+
+      expect(await runCli([...command.argv, '--json'], ctx)).toBe(0);
+      expect(JSON.parse(ctx.out.join('\n'))).toEqual(command.json);
+      expect(ctx.err.join('\n')).toBe('');
+      await expect(readdir(home)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it.each(readOnlyCommands)(
+    '$name reports empty results in an existing empty home without adding files',
+    async (command) => {
+      const home = await tempDir('skillink-readonly-');
+      const ctx = cliContext(home);
+
+      expect(await runCli([...command.argv], ctx)).toBe(0);
+      expect(ctx.out.join('\n')).toBe(command.text);
+      expect(await readdir(home)).toEqual([]);
+    },
+  );
+
+  it('still rejects a v1 home instead of reading it as empty', async () => {
+    const home = await tempDir('skillink-readonly-');
+    await writeJson(path.join(home, 'skills.json'), {
+      schemaVersion: 1,
+      skills: {},
+    });
+    const ctx = cliContext(home);
+
+    expect(await runCli(['skill', 'list', '--json'], ctx)).toBe(1);
+    expect(JSON.parse(ctx.err.join('\n'))).toEqual({
+      ok: false,
+      error: {
+        code: 'IO_ERROR',
+        message:
+          'Found v1 skills.json. Run "skillink init" or "skillink migrate" first.',
+        details: { home },
+      },
+    });
+    expect(await readdir(home)).toEqual(['skills.json']);
+  });
+
+  it.skipIf(!gitReady)(
+    'creates the control plane only once a write command runs',
+    async () => {
+      const home = path.join(await tempDir('skillink-readonly-'), 'home');
+      const ctx = cliContext(home);
+      const run = runner(ctx);
+
+      expect(await run(['skill', 'list'])).toBe(0);
+      await expect(readdir(home)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      expect(await run(['init'])).toBe(0);
+      for (const file of ['route.json', 'package.json', 'skill.json']) {
+        expect(await pathExists(path.join(home, file))).toBe(true);
+      }
+    },
+  );
 });

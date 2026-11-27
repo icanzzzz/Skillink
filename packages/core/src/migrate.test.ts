@@ -89,6 +89,32 @@ async function writeLegacy(
   await writeFile(paths.routeFile, JSON.stringify(route, null, 2), 'utf8');
 }
 
+async function completedMigrationWithLegacySkillsRestored(): Promise<{
+  paths: SkillinkPaths;
+  legacyRouteJson: string;
+}> {
+  const paths = await setup();
+  const packages = { demo: legacyPackage('demo', ['1.0.0']) };
+  await createContent(paths, 'demo', '1.0.0');
+  await writeLegacy(
+    paths,
+    packages,
+    legacyRoute(packages, [
+      { skills: { demo: { requested: '1.0.0', resolved: '1.0.0' } } },
+    ]),
+  );
+  const legacySkills = await readFile(paths.skillsFile, 'utf8');
+  const legacyRouteJson = await readFile(paths.routeFile, 'utf8');
+
+  await migrateV1ToV2(paths);
+
+  // Simulate a crash after the three v2 files were written but before the
+  // legacy skills.json was removed: only the v1 skills.json comes back.
+  await writeFile(paths.skillsFile, legacySkills, 'utf8');
+
+  return { paths, legacyRouteJson };
+}
+
 interface MigrateRow {
   title: string;
   packages: Record<string, LegacyPackage>;
@@ -231,14 +257,70 @@ describe('migrateV1ToV2', () => {
     expect(await pathExists(paths.packageFile)).toBe(false);
   });
 
-  it('refuses to overwrite an existing v2 skill.json', async () => {
+  it('refuses to overwrite an existing v2 skill.json that conflicts with v1 data', async () => {
     const paths = await setup();
+    const packages = { demo: legacyPackage('demo', ['1.0.0']) };
+    await createContent(paths, 'demo', '1.0.0');
     await mkdir(paths.home, { recursive: true });
-    await writeFile(paths.skillsFile, '{"schemaVersion":1,"packages":{}}', 'utf8');
+    await writeFile(paths.skillsFile, JSON.stringify({ schemaVersion: 1, packages }), 'utf8');
     await writeFile(paths.skillFile, JSON.stringify(createEmptySkillFile()), 'utf8');
 
     await expect(migrateV1ToV2(paths)).rejects.toMatchObject({ code: 'PACKAGE_EXISTS' });
     expect(await pathExists(paths.packageFile)).toBe(false);
+    expect(await pathExists(paths.skillsFile)).toBe(true);
+  });
+
+  it('finishes an interrupted migration when the v2 files and skills.json coexist', async () => {
+    const { paths } = await completedMigrationWithLegacySkillsRestored();
+    const skillJson = await readFile(paths.skillFile, 'utf8');
+    const packageJson = await readFile(paths.packageFile, 'utf8');
+    const routeJson = await readFile(paths.routeFile, 'utf8');
+
+    const result = await migrateV1ToV2(paths);
+
+    expect(result).toEqual({
+      migrated: true,
+      skillCount: 1,
+      packageCount: 1,
+      targetCount: 1,
+    });
+    expect(await pathExists(paths.skillsFile)).toBe(false);
+    expect(await readFile(paths.skillFile, 'utf8')).toBe(skillJson);
+    expect(await readFile(paths.packageFile, 'utf8')).toBe(packageJson);
+    expect(await readFile(paths.routeFile, 'utf8')).toBe(routeJson);
+  });
+
+  it('re-runs the migration when the crash happened before route.json was written', async () => {
+    const { paths, legacyRouteJson } = await completedMigrationWithLegacySkillsRestored();
+    await writeFile(paths.routeFile, legacyRouteJson, 'utf8');
+
+    const result = await migrateV1ToV2(paths);
+
+    expect(result).toEqual({
+      migrated: true,
+      skillCount: 1,
+      packageCount: 1,
+      targetCount: 1,
+    });
+    expect(await pathExists(paths.skillsFile)).toBe(false);
+    expect(await pathExists(paths.skillFile)).toBe(true);
+    expect(await pathExists(paths.packageFile)).toBe(true);
+    expect(JSON.parse(await readFile(paths.routeFile, 'utf8')).schemaVersion).toBe(2);
+  });
+
+  it('reports an actionable conflict when v2 data cannot be explained by v1', async () => {
+    const { paths } = await completedMigrationWithLegacySkillsRestored();
+    const skillFile = JSON.parse(await readFile(paths.skillFile, 'utf8')) as {
+      skills: Record<string, { versions: Record<string, { integrity: string }> }>;
+    };
+    skillFile.skills.demo!.versions['1.0.0']!.integrity = 'sha512-tampered';
+    await writeFile(paths.skillFile, JSON.stringify(skillFile, null, 2), 'utf8');
+
+    await expect(migrateV1ToV2(paths)).rejects.toMatchObject({
+      code: 'PACKAGE_EXISTS',
+      message: expect.stringMatching(/skillink init/),
+    });
+    expect(await pathExists(paths.skillsFile)).toBe(true);
   });
 
   it.each(PREFLIGHT_ROWS)('$title without touching the v1 files', async (row) => {

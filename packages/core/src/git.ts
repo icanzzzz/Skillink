@@ -295,6 +295,16 @@ export async function gitStatus(
     .filter((line) => line.length > 0);
 }
 
+/**
+ * Stage the entire repository (optionally limited to a pathspec).
+ *
+ * An empty pathspec means `git add -A`. That is legitimate only for the first
+ * commit of a repository: at that point every file in it belongs to the init
+ * being recorded (Skillink created the repository, so nothing in it is a user's
+ * private hand edit that must be left out). Every incremental write must use
+ * {@link gitAddPaths} and name the paths it actually changed, because then the
+ * repository also contains content Skillink does not manage.
+ */
 export async function gitAddAll(
   paths: SkillinkPaths,
   repo: GitRepo,
@@ -305,6 +315,30 @@ export async function gitAddAll(
     '-A',
     ...(pathspec.length > 0 ? ['--', ...pathspec] : []),
   ]);
+}
+
+/**
+ * Stage exactly the given paths. Unlike {@link gitAddAll} an empty pathspec is
+ * rejected: without a pathspec `git add -A` would stage every file in the
+ * repository, including files the user created or edited by hand.
+ */
+export async function gitAddPaths(
+  paths: SkillinkPaths,
+  repo: GitRepo,
+  pathspec: readonly string[],
+): Promise<void> {
+  const cwd = gitRepoDir(paths, repo);
+
+  if (pathspec.length === 0) {
+    throw new SkillinkError(
+      'IO_ERROR',
+      `Refusing to run "git add -A" in ${cwd}: no pathspec was supplied. ` +
+        'Pass the repository paths this operation actually changed.',
+      { repo, cwd, reason: 'empty-pathspec' },
+    );
+  }
+
+  await runGit(cwd, ['add', '-A', '--', ...pathspec]);
 }
 
 export async function gitStagedFiles(
@@ -394,6 +428,51 @@ export async function gitCommit(
 
   const head = await runGit(cwd, ['rev-parse', 'HEAD']);
   return head.stdout.trim();
+}
+
+/**
+ * Move the repository HEAD back to `revision` while leaving the index and the
+ * working tree untouched (`git reset --soft`). Used to undo a Skillink commit
+ * without discarding the content it wrote: after the reset the changes are
+ * staged again and can be re-committed by hand.
+ */
+export async function gitResetSoft(
+  paths: SkillinkPaths,
+  repo: GitRepo,
+  revision: string,
+): Promise<void> {
+  const cwd = gitRepoDir(paths, repo);
+  const target = revision.trim();
+
+  if (target === '' || target.startsWith('-')) {
+    throw new SkillinkError(
+      'IO_ERROR',
+      `Refusing to reset the ${repo} repository to an invalid revision: "${revision}".`,
+      { repo, cwd, revision },
+    );
+  }
+
+  const result = await runGitRaw(cwd, ['reset', '--soft', target]);
+
+  if (!result.ok) {
+    const detail =
+      result.stderr.trim() || result.stdout.trim() || 'unknown error';
+    const recoveryCommand = `git -C "${cwd}" reset --soft ${target}`;
+
+    throw new SkillinkError(
+      'GIT_COMMAND_FAILED',
+      `Failed to reset the ${repo} repository to ${target}: ${detail}. ` +
+        `Restore it manually: ${recoveryCommand}`,
+      {
+        repo,
+        cwd,
+        revision: target,
+        recoveryCommand,
+        stderr: result.stderr,
+        exitCode: result.exitCode,
+      },
+    );
+  }
 }
 
 export interface GitLogOptions {

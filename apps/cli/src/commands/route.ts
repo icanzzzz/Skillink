@@ -55,7 +55,7 @@ export function registerRouteCommands(
   addCommonOptions(
     route.command('list').description('List route assignments'),
   ).action(async (options: { json?: boolean }) => {
-    const paths = await runtime.ensureHome();
+    const paths = await runtime.readPaths();
     const file = await readRouteFile(paths);
 
     if (options.json) {

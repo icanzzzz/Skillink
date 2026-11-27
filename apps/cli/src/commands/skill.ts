@@ -52,7 +52,7 @@ export function registerSkillCommands(
       .alias('ls')
       .description('List skills and versions in skill.json'),
   ).action(async (options: { json?: boolean }) => {
-    const paths = await runtime.ensureHome();
+    const paths = await runtime.readPaths();
     const file = await readSkillFile(paths);
 
     if (options.json) {
@@ -131,7 +131,11 @@ export function registerSkillCommands(
           await runtime.ensureHome();
           return runSkillAdd(folder, options, paths.home);
         },
-        { skills: true },
+        {
+          skills: true,
+          // §6.10: stage only the imported version, never the whole library.
+          skillsPathspec: (added) => [`skills/${added.name}/${added.version}`],
+        },
       );
       printSkillAddResult(result, options, context);
     },
@@ -162,7 +166,11 @@ export function registerSkillCommands(
           await runtime.ensureHome();
           return runSkillAdd(folder, options, paths.home);
         },
-        { skills: true },
+        {
+          skills: true,
+          // §6.10: stage only the imported version, never the whole library.
+          skillsPathspec: (added) => [`skills/${added.name}/${added.version}`],
+        },
       );
       printSkillAddResult(result, options, context);
     },
@@ -211,7 +219,12 @@ export function registerSkillCommands(
         await runtime.ensureHome();
         return removeSkillVersion(paths, parsed.name, parsed.version);
       },
-      { skills: true },
+      {
+        skills: true,
+        // The directory is already gone on disk; the tracked path still stages
+        // the deletion (§6.10 只 stage 受管路径).
+        skillsPathspec: [`skills/${parsed.name}/${parsed.version}`],
+      },
     );
     if (options.json) {
       printJson(context, { ok: true });

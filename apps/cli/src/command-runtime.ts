@@ -18,6 +18,11 @@ export interface CommandRuntime {
   home: string | null;
   homeSource: CliHomeSource;
   paths(): SkillinkPaths;
+  /**
+   * Resolve the control plane for a read-only command. Never creates the home
+   * layout: a missing home reads as empty results (§7.1 只读命令不产生副作用).
+   */
+  readPaths(): Promise<SkillinkPaths>;
   ensureHome(): Promise<SkillinkPaths>;
   mutate<T>(
     paths: SkillinkPaths,
@@ -25,7 +30,11 @@ export interface CommandRuntime {
     action: string,
     summary: string | ((result: T) => string),
     task: () => Promise<T>,
-    options?: { skills?: boolean; commit?: boolean },
+    options?: {
+      skills?: boolean;
+      commit?: boolean;
+      skillsPathspec?: string[] | ((result: T) => string[]);
+    },
   ): Promise<T>;
   setExitCode(code: number): void;
 }
@@ -68,6 +77,12 @@ export function createCommandRuntime(
     home,
     homeSource,
     paths,
+    async readPaths() {
+      const current = paths();
+      // §7.1: a read-only command must not initialise the control plane.
+      await ensureCoreHome(current, { create: false });
+      return current;
+    },
     async ensureHome() {
       const current = paths();
       await ensureCoreHome(current);
@@ -79,7 +94,11 @@ export function createCommandRuntime(
       action: string,
       summary: string | ((result: T) => string),
       task: () => Promise<T>,
-      options: { skills?: boolean; commit?: boolean } = {},
+      options: {
+        skills?: boolean;
+        commit?: boolean;
+        skillsPathspec?: string[] | ((result: T) => string[]);
+      } = {},
     ): Promise<T> {
       return withCliMutation(
         { paths: current, commandPath, argv, action, summary, ...options },

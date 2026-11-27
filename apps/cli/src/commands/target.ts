@@ -92,7 +92,7 @@ export function registerTargetCommands(
   addCommonOptions(
     target.command('list').description('List target directories'),
   ).action(async (options: { json?: boolean }) => {
-    const paths = await runtime.ensureHome();
+    const paths = await runtime.readPaths();
     const route = await readRouteFile(paths);
 
     if (options.json) {

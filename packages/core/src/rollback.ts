@@ -337,6 +337,11 @@ async function rollbackToLocked(
     await commitRepoChanges({
       paths: input.paths,
       repo: 'skills',
+      // §6.10: name every version this rollback rewrote or deleted; the whole
+      // library must never be staged.
+      pathspec: [...restorable.restores, ...extraSkills].map(
+        (skill) => `skills/${skill.name}/${skill.version}`,
+      ),
       buildMessage: (changedFiles) =>
         buildCommitMessage({
           scope: 'skills',

@@ -49,12 +49,32 @@ export async function writeInitialSettings(
   }
 }
 
+export interface EnsureHomeOptions {
+  /**
+   * Create the home layout and the control files. Pass `false` for read-only
+   * commands; the v1 guard below still runs but nothing is written.
+   */
+  create?: boolean;
+}
+
 /**
  * Ensure the home directory layout and control files exist. A v1 home is
  * rejected until `init` or `migrate` has produced the v2 configuration.
+ *
+ * Read-only commands must pass `{ create: false }`: a missing home then yields
+ * empty results instead of initialising the control plane (§7.1 只读命令不初始化
+ * 控制面). The v1 guard keeps running on that path, so a v1 home is never
+ * silently read as an empty v2 one.
  */
-export async function ensureHome(paths: SkillinkPaths): Promise<void> {
-  await ensureDirectories(paths);
+export async function ensureHome(
+  paths: SkillinkPaths,
+  options: EnsureHomeOptions = {},
+): Promise<void> {
+  const create = options.create !== false;
+
+  if (create) {
+    await ensureDirectories(paths);
+  }
 
   if (
     (await pathExists(paths.skillsFile)) &&
@@ -67,5 +87,7 @@ export async function ensureHome(paths: SkillinkPaths): Promise<void> {
     );
   }
 
-  await ensureControlFiles(paths);
+  if (create) {
+    await ensureControlFiles(paths);
+  }
 }

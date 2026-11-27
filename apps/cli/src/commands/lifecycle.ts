@@ -12,6 +12,39 @@ import {
 } from '@skillink/core';
 import { addCommonOptions, printJson } from '../cli-context.js';
 import type { CommandRuntime } from '../command-runtime.js';
+import { cliUsageError } from '../specs.js';
+
+/**
+ * `--max-age-days` accepts a decimal non-negative integer only.
+ *
+ * `Number('')` is `0`, so an empty value used to mean "keep nothing" and made
+ * `gc --apply --max-age-days ""` delete every unreferenced version. Validate the
+ * raw string before the mutation (and its home lock) starts so a usage error can
+ * never leave a partial write behind.
+ */
+function parseMaxAgeDays(value: string | undefined): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw cliUsageError(
+      '--max-age-days must be a non-negative integer number of days.',
+      { flag: '--max-age-days', value },
+    );
+  }
+
+  const days = Number(trimmed);
+  if (!Number.isSafeInteger(days)) {
+    throw cliUsageError(
+      '--max-age-days must be a safe non-negative integer number of days.',
+      { flag: '--max-age-days', value },
+    );
+  }
+
+  return days;
+}
 
 export function registerLifecycleCommands(
   program: Command,
@@ -34,6 +67,7 @@ export function registerLifecycleCommands(
         json?: boolean;
       }) => {
         const paths = runtime.paths();
+        const maxAgeDays = parseMaxAgeDays(options.maxAgeDays);
         const report = await runtime.mutate(
           paths,
           'gc',
@@ -44,29 +78,20 @@ export function registerLifecycleCommands(
             }`,
           async () => {
             await runtime.ensureHome();
-            const maxAgeDays =
-              options.maxAgeDays === undefined
-                ? undefined
-                : Number(options.maxAgeDays);
-
-            if (
-              maxAgeDays !== undefined &&
-              (!Number.isFinite(maxAgeDays) || maxAgeDays < 0)
-            ) {
-              throw new SkillinkError(
-                'ROUTE_INVALID',
-                'max-age-days must be a non-negative number.',
-                { maxAgeDays: options.maxAgeDays },
-              );
-            }
-
             return gc(paths, {
               dryRun: !options.apply,
               maxAgeDays,
               keepTagged: options.keepTagged,
             });
           },
-          { skills: true, commit: options.apply === true },
+          {
+            skills: true,
+            commit: options.apply === true,
+            // Only the versions this run actually deleted (§6.10): a dry run
+            // never commits, and a partial run must not sweep leftovers.
+            skillsPathspec: (report) =>
+              report.removed.map((entry) => `skills/${entry.name}/${entry.version}`),
+          },
         );
 
         if (options.json) {
@@ -128,10 +153,19 @@ export function registerLifecycleCommands(
             context.stdout('Nothing to do.');
           }
           for (const operation of report.operations) {
+            // `destructive` marks an operation that deletes real content (a
+            // directory or file that is not a projection of the skill library).
+            // That deletion is not rolled back by `apply` (see ARCHITECTURE.md
+            // §6.8), so warn on the human-readable line; `--json` keeps the
+            // structured fields only.
+            const warning =
+              operation.destructive === true
+                ? `  (deletes a real ${operation.previousKind ?? 'path'}; cannot be restored)`
+                : '';
             context.stdout(
               `${report.dryRun ? '[dry-run] ' : ''}${operation.kind}  ${
                 operation.name ?? operation.targetId
-              }  ${operation.path}`,
+              }  ${operation.path}${warning}`,
             );
           }
         }
@@ -228,7 +262,7 @@ export function registerLifecycleCommands(
       .description('Show target/link status')
       .option('--target <id>', 'Only inspect one target'),
   ).action(async (options: { target?: string; json?: boolean }) => {
-    const paths = await runtime.ensureHome();
+    const paths = await runtime.readPaths();
     if (options.target) {
       const route = await readRouteFile(paths);
       if (!route.targets.some((target) => target.id === options.target)) {
@@ -265,7 +299,7 @@ export function registerLifecycleCommands(
       .command('doctor')
       .description('Check skills, packages, routes, and targets'),
   ).action(async (options: { json?: boolean }) => {
-    const paths = await runtime.ensureHome();
+    const paths = await runtime.readPaths();
     const report = await doctor({ paths });
 
     if (options.json) {

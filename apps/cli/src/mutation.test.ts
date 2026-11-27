@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { getSkillinkPaths } from '@skillink/shared';
@@ -68,6 +68,7 @@ describe.skipIf(!gitReady)('CLI mutations', () => {
         action: 'add',
         summary: 'pdf@1.0.0',
         skills: true,
+        skillsPathspec: ['pdf/1.0.0'],
       },
       async () => {
         await mkdir(path.join(paths.libraryDir, 'pdf', '1.0.0'), { recursive: true });
@@ -132,6 +133,7 @@ describe.skipIf(!gitReady)('CLI mutations', () => {
           action: 'add',
           summary: 'pdf@1.0.0',
           skills: true,
+          skillsPathspec: ['pdf/1.0.0'],
         },
         async () => {
           await writeFile(
@@ -145,5 +147,111 @@ describe.skipIf(!gitReady)('CLI mutations', () => {
     ).rejects.toThrow('boom');
 
     expect(await gitHead(paths, 'control')).toBe(before);
+  });
+
+  it('skips the skills commit when the resolved pathspec is empty', async () => {
+    const paths = await seededHome();
+    const beforeSkills = await gitHead(paths, 'skills');
+
+    await withCliMutation(
+      {
+        paths,
+        commandPath: 'gc',
+        argv: ['gc', '--apply'],
+        action: 'remove',
+        summary: '0 unreferenced skill versions',
+        skills: true,
+        skillsPathspec: () => [],
+      },
+      async () => 'done',
+    );
+
+    expect(await gitHead(paths, 'skills')).toBe(beforeSkills);
+  });
+
+  it('refuses to commit the skills repository without a pathspec', async () => {
+    const paths = await seededHome();
+    const beforeSkills = await gitHead(paths, 'skills');
+    const beforeControl = await gitHead(paths, 'control');
+    let ran = false;
+
+    await expect(
+      withCliMutation(
+        {
+          paths,
+          commandPath: 'skill add',
+          argv: ['skill', 'add', 'pdf'],
+          action: 'add',
+          summary: 'pdf@1.0.0',
+          skills: true,
+        },
+        async () => {
+          ran = true;
+          return 'never';
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: 'IO_ERROR',
+      message: expect.stringMatching(/skillsPathspec/),
+    });
+
+    expect(ran).toBe(false);
+    expect(await gitHead(paths, 'skills')).toBe(beforeSkills);
+    expect(await gitHead(paths, 'control')).toBe(beforeControl);
+  });
+
+  it('rolls the skills commit back when the control-plane commit fails', async () => {
+    const paths = await seededHome();
+    const preHead = await gitHead(paths, 'skills');
+    const beforeControl = await gitHead(paths, 'control');
+    // A leftover index.lock makes the control-plane `git add` fail without
+    // touching any tracked content.
+    const lockFile = path.join(paths.home, '.git', 'index.lock');
+    await writeFile(lockFile, '', 'utf8');
+
+    let failure: unknown;
+    try {
+      await withCliMutation(
+        {
+          paths,
+          commandPath: 'skill add',
+          argv: ['skill', 'add', 'pdf'],
+          action: 'add',
+          summary: 'pdf@1.0.0',
+          skills: true,
+          // Resolved from the task result on purpose: the command discovers the
+          // skill directory while running.
+          skillsPathspec: (result: string) => [result],
+        },
+        async () => {
+          const skillDir = path.join(paths.libraryDir, 'pdf', '1.0.0');
+          await mkdir(skillDir, { recursive: true });
+          await writeFile(path.join(skillDir, 'SKILL.md'), '# pdf', 'utf8');
+          await writeFile(
+            paths.skillFile,
+            JSON.stringify({ schemaVersion: 2, skills: { pdf: { versions: {} } } }),
+            'utf8',
+          );
+          return 'skills/pdf/1.0.0';
+        },
+      );
+    } catch (error) {
+      failure = error;
+    } finally {
+      await rm(lockFile, { force: true });
+    }
+
+    expect(failure).toBeInstanceOf(Error);
+    const details = (failure as { details?: Record<string, unknown> }).details ?? {};
+    expect(details.skillsReset).toBe(true);
+    expect(String(details.recoveryCommand)).toMatch(/reset --soft/);
+    expect(String(details.skillsPreHead)).toBe(preHead);
+
+    expect(await gitHead(paths, 'skills')).toBe(preHead);
+    expect(await readFile(path.join(paths.libraryDir, 'pdf', '1.0.0', 'SKILL.md'), 'utf8')).toBe('# pdf');
+    expect(await gitHead(paths, 'control')).toBe(beforeControl);
+    expect(await gitStatus(paths, 'control')).toEqual(
+      expect.arrayContaining([expect.stringContaining('skill.json')]),
+    );
   });
 });
