@@ -35,7 +35,7 @@ import {
   TargetModeRequestSchema,
   TargetRemoveRequestSchema,
 } from '../ipc-schemas.js';
-import { createCliAdapter } from './cli-adapter.js';
+import { createCliAdapter, type CliAdapter } from './cli-adapter.js';
 import { localizeError } from './error-localization.js';
 import {
   buildAddTargetArgs,
@@ -63,8 +63,6 @@ import {
   buildTargetModeArgs,
 } from './cli-commands.js';
 import { assertTrustedSender, type SenderPolicy } from './sender-policy.js';
-
-const cli = createCliAdapter();
 
 async function chooseFolder(
   event: Electron.IpcMainInvokeEvent,
@@ -105,15 +103,34 @@ function senderPolicy(): SenderPolicy {
   };
 }
 
-async function localizeIpcError(error: unknown): Promise<Error> {
+async function localizeIpcError(
+  cli: CliAdapter,
+  error: unknown,
+): Promise<Error> {
   return localizeError(error, () =>
     cli.invoke<LanguageState>(buildLanguageListArgs()),
   );
 }
 
+export interface IpcHandlerOptions {
+  /** CLI adapter; defaults to a fresh serial adapter. */
+  cli?: CliAdapter;
+  /** Trust policy; defaults to the packaged/dev renderer location. */
+  senderPolicy?: SenderPolicy;
+  /** Error translation; defaults to the localized CLI error channel. */
+  localize?: (error: unknown) => Promise<Error>;
+}
+
 export function registerIpcHandlers(
   getMainWindow: () => BrowserWindow | null,
+  options: IpcHandlerOptions = {},
 ): void {
+  const cli = options.cli ?? createCliAdapter();
+  const policy = options.senderPolicy ?? senderPolicy();
+  const localize =
+    options.localize ??
+    ((error: unknown): Promise<Error> => localizeIpcError(cli, error));
+
   const handle = (
     channel: string,
     listener: (
@@ -122,14 +139,14 @@ export function registerIpcHandlers(
     ) => unknown,
   ): void => {
     ipcMain.handle(channel, async (event, ...args) => {
-      assertTrustedSender(event, getMainWindow(), senderPolicy());
+      assertTrustedSender(event, getMainWindow(), policy);
       try {
         return await listener(event, ...args);
       } catch (error) {
         if (channel === 'skillink:language-state') {
           throw error;
         }
-        throw await localizeIpcError(error);
+        throw await localize(error);
       }
     });
   };

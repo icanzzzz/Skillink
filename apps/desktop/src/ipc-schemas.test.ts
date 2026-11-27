@@ -63,8 +63,16 @@ const channels: readonly Channel[] = [
   },
   {
     name: 'route remove', schema: RouteRemoveRequestSchema,
-    valid: [{ input: { targetId: 'project-a', name: 'frontend' } }],
-    invalid: [{ targetId: 'project-a', name: '' }],
+    valid: [
+      { input: { targetId: 'project-a', name: 'frontend' } },
+      { input: { targetId: 'project-a', name: 'frontend', force: true } },
+      { input: { targetId: 'project-a', name: 'frontend', force: false } },
+    ],
+    invalid: [
+      { targetId: 'project-a', name: '' },
+      { targetId: 'project-a', name: 'frontend', force: 'yes' },
+      { targetId: 'project-a', name: 'frontend', force: null },
+    ],
   },
   {
     name: 'route enable', schema: RouteEnableRequestSchema,

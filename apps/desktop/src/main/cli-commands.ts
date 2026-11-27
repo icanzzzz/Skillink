@@ -138,7 +138,14 @@ export function buildRouteAddArgs(request: RouteAddRequest): string[] {
 }
 
 export function buildRouteRemoveArgs(request: RouteRemoveRequest): string[] {
-  return ['route', 'remove', request.targetId, request.name, '--json'];
+  return [
+    'route',
+    'remove',
+    request.targetId,
+    request.name,
+    ...(request.force === true ? ['--force'] : []),
+    '--json',
+  ];
 }
 
 export function buildRouteEnableArgs(request: RouteEnableRequest): string[] {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { ControlPlaneState } from '@skillink/shared';
 import {
   bundledLanguagePackPath,
+  refreshBundledLanguagePackQuietly,
   syncBundledLanguagePack,
 } from './bundled-language.js';
 import { createCliAdapter } from './cli-adapter.js';
@@ -155,7 +156,11 @@ app
   .whenReady()
   .then(async () => {
     Menu.setApplicationMenu(null);
-    await refreshBundledLanguagePack();
+    // A missing, corrupt or slow language pack must never block the window:
+    // the refresh is bounded and its failure is only logged (ARCHITECTURE §4.4).
+    await refreshBundledLanguagePackQuietly(refreshBundledLanguagePack, {
+      log: (message) => console.warn(message),
+    });
     registerIpcHandlers(() => mainWindow);
     createWindow();
 

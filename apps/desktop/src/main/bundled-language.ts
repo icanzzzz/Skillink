@@ -102,3 +102,62 @@ export async function syncBundledLanguagePack(
     return false;
   }
 }
+
+/** Upper bound for the startup refresh; a slow pack must not delay the window. */
+export const BUNDLED_LANGUAGE_REFRESH_TIMEOUT_MS = 5_000;
+
+export type BundledLanguageRefreshOutcome =
+  | 'completed'
+  | 'timed-out'
+  | 'failed';
+
+export interface RefreshBundledLanguagePackQuietlyOptions {
+  timeoutMs?: number;
+  log?: (message: string) => void;
+}
+
+/**
+ * Runs the bundled language pack refresh without letting it block startup.
+ * A missing, corrupt or slow language pack must never prevent the window from
+ * opening, so callers only await this bounded helper and ignore the outcome.
+ * The refresh keeps running in the background after a timeout; its result is
+ * logged but never surfaced as an unhandled rejection.
+ */
+export async function refreshBundledLanguagePackQuietly(
+  refresh: () => Promise<unknown>,
+  options: RefreshBundledLanguagePackQuietlyOptions = {},
+): Promise<BundledLanguageRefreshOutcome> {
+  const timeoutMs = options.timeoutMs ?? BUNDLED_LANGUAGE_REFRESH_TIMEOUT_MS;
+  const log = options.log ?? ((): void => {});
+
+  const refreshTask = Promise.resolve()
+    .then(refresh)
+    .then<BundledLanguageRefreshOutcome>(() => 'completed')
+    .catch((error: unknown) => {
+      log(
+        `Unable to refresh bundled language pack: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return 'failed' as const;
+    });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutTask = new Promise<BundledLanguageRefreshOutcome>((resolve) => {
+    timer = setTimeout(() => resolve('timed-out'), timeoutMs);
+  });
+
+  try {
+    const outcome = await Promise.race([refreshTask, timeoutTask]);
+    if (outcome === 'timed-out') {
+      log(
+        `Bundled language pack refresh did not finish within ${timeoutMs} ms; continuing startup.`,
+      );
+    }
+    return outcome;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}

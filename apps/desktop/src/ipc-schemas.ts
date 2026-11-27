@@ -37,10 +37,16 @@ export const RouteAddRequestSchema = z
   })
   .strict();
 
+/**
+ * `force` mirrors `skillink route remove --force`: removal is retried even when
+ * the remaining route graph no longer parses. It is opt-in per request so the
+ * GUI never bypasses graph validation by default.
+ */
 export const RouteRemoveRequestSchema = z
   .object({
     targetId: NonEmptyString,
     name: NonEmptyString,
+    force: z.boolean().optional(),
   })
   .strict();
 

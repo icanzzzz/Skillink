@@ -12,6 +12,7 @@ import {
   buildLanguageRemoveArgs,
   buildLanguageUseArgs,
   buildRouteAddArgs,
+  buildRouteRemoveArgs,
   buildScanSkillsArgs,
   buildTargetModeArgs,
 } from './cli-commands.js';
@@ -54,6 +55,21 @@ const builderCases: readonly BuilderCase[] = [
     'route add options',
     ['route', 'add', 'project-a', 'demo@^1.0.0', '--json'],
     () => buildRouteAddArgs({ targetId: 'project-a', name: 'demo', requested: '^1.0.0' }),
+  ],
+  [
+    'route remove options',
+    ['route', 'remove', 'project-a', 'frontend', '--json'],
+    () => buildRouteRemoveArgs({ targetId: 'project-a', name: 'frontend' }),
+  ],
+  [
+    'route remove without an explicit force flag',
+    ['route', 'remove', 'project-a', 'frontend', '--json'],
+    () => buildRouteRemoveArgs({ targetId: 'project-a', name: 'frontend', force: false }),
+  ],
+  [
+    'route remove force options',
+    ['route', 'remove', 'project-a', 'frontend', '--force', '--json'],
+    () => buildRouteRemoveArgs({ targetId: 'project-a', name: 'frontend', force: true }),
   ],
   [
     'gc options',
