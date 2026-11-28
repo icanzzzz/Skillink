@@ -517,9 +517,9 @@ pnpm package:win
 `package:win` 会先构建 CLI，再构建桌面端，最后生成：
 
 ```text
-apps/desktop/release/Skillink Setup 1.0.0.exe            # NSIS 安装包
-apps/desktop/release/Skillink Setup 1.0.0.exe.blockmap   # 安装包分块校验文件（差分更新用）
-apps/desktop/release/Skillink 1.0.0.exe                  # portable
+apps/desktop/release/Skillink Setup <version>.exe            # NSIS 安装包
+apps/desktop/release/Skillink Setup <version>.exe.blockmap   # 安装包分块校验文件（差分更新用）
+apps/desktop/release/Skillink <version>.exe                  # portable
 apps/desktop/release/win-unpacked/                       # 未压缩目录
 ```
 

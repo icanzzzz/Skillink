@@ -1019,9 +1019,9 @@ Windows 安装包由 `pnpm package:win` 生成：
 
 ```text
 apps/desktop/release/
-├─ Skillink Setup 1.0.0.exe     # NSIS 安装包
-├─ Skillink Setup 1.0.0.exe.blockmap  # 安装包分块校验文件（差分更新用）
-├─ Skillink 1.0.0.exe           # portable
+├─ Skillink Setup <version>.exe     # NSIS 安装包
+├─ Skillink Setup <version>.exe.blockmap  # 安装包分块校验文件（差分更新用）
+├─ Skillink <version>.exe           # portable
 └─ win-unpacked/
    ├─ Skillink.exe              # GUI 入口
    └─ resources/cli/
