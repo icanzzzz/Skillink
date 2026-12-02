@@ -15,6 +15,8 @@ import { registerLocaleCommands } from './commands/locale.js';
 import { registerEnvironmentCommands, registerSnapshotCommands } from './commands/environment.js';
 import { registerLifecycleCommands } from './commands/lifecycle.js';
 import { registerControlPlaneCommands } from './commands/control-plane.js';
+import { APP_VERSION } from './app-version.js';
+import { registerVersionCommand } from './commands/version.js';
 
 export type { CliContext } from './cli-context.js';
 
@@ -32,7 +34,7 @@ export async function runCli(
   program
     .name('skillink')
     .description('Local skill and package manager')
-    .version('1.0.0', '-V, --app-version', 'Show the CLI version')
+    .version(APP_VERSION, '-V, --app-version', 'Show the Skillink version')
     .exitOverride()
     .configureOutput({
       writeOut: (value) => context.stdout(value.replace(/\n$/, '')),
@@ -71,6 +73,7 @@ export async function runCli(
 
   registerInitCommands(program, runtime);
   registerEnvironmentCommands(program, runtime);
+  registerVersionCommand(program, runtime);
   registerLocaleCommands(program, runtime);
   registerMigrateCommands(program, runtime);
   registerSnapshotCommands(program, runtime);

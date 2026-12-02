@@ -153,6 +153,7 @@ export function registerIpcHandlers(
 
   handle('skillink:snapshot', () => cli.snapshot());
   handle('skillink:runtime-status', () => cli.runtimeStatus());
+  handle('skillink:app-version', () => cli.appVersion());
   handle('skillink:choose-folder', (event) => chooseFolder(event));
   handle('skillink:language-state', () =>
     cli.invoke<LanguageState>(buildLanguageListArgs()),

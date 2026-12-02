@@ -16,6 +16,8 @@ export const EN_MESSAGES = {
   'app.nav.packages': 'Packages',
   'app.nav.doctor': 'Doctor',
   'app.controlPlane': 'Control plane',
+  'app.version.title': 'Skillink version {version}',
+  'app.version.unavailable': 'Skillink version is unavailable',
   'app.git.missing':
     'Git not found. Version history, auto-commit, and rollback are unavailable.',
   'app.actions.applyRoutes': 'Apply routes',

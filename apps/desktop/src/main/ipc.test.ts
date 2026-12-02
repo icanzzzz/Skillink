@@ -20,6 +20,7 @@ const APP_URL = 'file:///C:/Skillink/out/renderer/index.html';
 const CHANNELS = [
   'skillink:snapshot',
   'skillink:runtime-status',
+  'skillink:app-version',
   'skillink:choose-folder',
   'skillink:language-state',
   'skillink:choose-language-pack',
@@ -100,6 +101,7 @@ function createStubCli(
     invoke,
     snapshot: vi.fn(async () => ({})),
     runtimeStatus: vi.fn(async () => ({})),
+    appVersion: vi.fn(async () => ({ name: 'skillink', version: '1.1.0' })),
   } as unknown as CliAdapter;
 
   return { adapter, invoke };
@@ -302,6 +304,15 @@ describe('IPC success path', () => {
       'demo@1.0.0',
       '--json',
     ]);
+  });
+
+  it('returns the app version from the app-version channel', async () => {
+    const { adapter } = createStubCli();
+    register(adapter);
+
+    await expect(
+      invokeChannel('skillink:app-version', trustedEvent()),
+    ).resolves.toEqual({ name: 'skillink', version: '1.1.0' });
   });
 
   it('returns undefined for commands without a report', async () => {

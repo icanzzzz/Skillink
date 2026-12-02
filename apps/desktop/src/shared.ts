@@ -1,5 +1,6 @@
 import type {
   ApplyReport,
+  AppVersionReport,
   ControlPlaneState,
   GcReport,
   ImportSkillResult,
@@ -59,6 +60,7 @@ export interface DesktopApi {
   gc(input?: GcRequest): Promise<GcReport>;
   getLanguageState(): Promise<LanguageState>;
   getRuntimeStatus(): Promise<RuntimeStatus>;
+  getAppVersion(): Promise<AppVersionReport>;
   chooseLanguagePack(): Promise<string | null>;
   installLanguagePack(
     input: LanguageInstallRequest,

@@ -23,6 +23,7 @@ const api: DesktopApi = {
   gc: (input = {}) => ipcRenderer.invoke('skillink:gc', input),
   getLanguageState: () => ipcRenderer.invoke('skillink:language-state'),
   getRuntimeStatus: () => ipcRenderer.invoke('skillink:runtime-status'),
+  getAppVersion: () => ipcRenderer.invoke('skillink:app-version'),
   chooseLanguagePack: () => ipcRenderer.invoke('skillink:choose-language-pack'),
   installLanguagePack: (input) =>
     ipcRenderer.invoke('skillink:language-install', input),

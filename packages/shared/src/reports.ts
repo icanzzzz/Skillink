@@ -193,3 +193,9 @@ export interface CliErrorEnvelope {
     details?: unknown;
   };
 }
+
+/** Application identity reported by `skillink version --json`. */
+export interface AppVersionReport {
+  name: string;
+  version: string;
+}

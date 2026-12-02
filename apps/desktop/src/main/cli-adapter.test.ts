@@ -133,6 +133,18 @@ describe('CLI adapter', () => {
     expect(seen).toEqual([['env', '--json']]);
   });
 
+  it('reads the app version through the version command', async () => {
+    const { runner, seen } = runnerReturning({
+      code: 0,
+      stdout: '{"name":"skillink","version":"1.1.0"}',
+    });
+    await expect(createCliAdapter(runner).appVersion()).resolves.toEqual({
+      name: 'skillink',
+      version: '1.1.0',
+    });
+    expect(seen).toEqual([['version', '--json']]);
+  });
+
   it('snapshots through the snapshot command', async () => {
     const { runner, seen } = runnerReturning({
       code: 0,

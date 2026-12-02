@@ -16,6 +16,8 @@
     "app.nav.packages": "包",
     "app.nav.doctor": "诊断",
     "app.controlPlane": "控制面",
+    "app.version.title": "Skillink 版本 {version}",
+    "app.version.unavailable": "无法获取 Skillink 版本",
     "app.git.missing": "未检测到 Git，控制面版本历史、自动提交与回退不可用。",
     "app.actions.applyRoutes": "应用路由",
     "app.actions.refresh": "刷新",

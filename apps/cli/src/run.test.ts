@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { cliContext, tempDir } from '@test-support';
+import { APP_VERSION, APP_VERSION_REPORT } from './app-version.js';
 import { createCommandRuntime } from './command-runtime.js';
 import { runCli } from './run.js';
 
@@ -47,6 +48,7 @@ describe('CLI command layer', () => {
     for (const name of [
       'init',
       'env',
+      'version',
       'locale',
       'migrate',
       'snapshot',
@@ -68,5 +70,36 @@ describe('CLI command layer', () => {
       );
       previous = index;
     }
+  });
+
+  it('reports the same version from -V and version', async () => {
+    const home = path.join(await tempDir('skillink-version-'), 'missing');
+    const short = cliContext(home);
+    const long = cliContext(home);
+
+    expect(await runCli(['-V'], short)).toBe(0);
+    expect(await runCli(['version'], long)).toBe(0);
+    expect(short.out).toEqual([APP_VERSION]);
+    expect(long.out).toEqual([APP_VERSION]);
+    expect(short.out).toEqual(long.out);
+    expect(short.err.join('\n')).toBe('');
+    expect(long.err.join('\n')).toBe('');
+  });
+
+  it('prints the version report as JSON', async () => {
+    const home = path.join(await tempDir('skillink-version-'), 'missing');
+    const ctx = cliContext(home);
+
+    expect(await runCli(['version', '--json'], ctx)).toBe(0);
+    expect(JSON.parse(ctx.out.join('\n'))).toEqual(APP_VERSION_REPORT);
+    expect(ctx.err.join('\n')).toBe('');
+  });
+
+  it('does not initialize a missing home', async () => {
+    const home = path.join(await tempDir('skillink-version-'), 'missing');
+    const ctx = cliContext(home);
+
+    expect(await runCli(['version'], ctx)).toBe(0);
+    await expect(stat(home)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

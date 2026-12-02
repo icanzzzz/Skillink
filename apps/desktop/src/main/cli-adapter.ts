@@ -1,5 +1,9 @@
 import { runCli, type CliContext } from '@skillink/cli/run';
-import type { CliErrorEnvelope, SnapshotReport } from '@skillink/shared';
+import type {
+  AppVersionReport,
+  CliErrorEnvelope,
+  SnapshotReport,
+} from '@skillink/shared';
 import type { RuntimeStatus } from '../shared.js';
 
 export type CliRunner = (
@@ -30,6 +34,7 @@ export interface CliAdapter {
   invoke<T>(argv: string[]): Promise<T>;
   snapshot(): Promise<SnapshotReport>;
   runtimeStatus(): Promise<RuntimeStatus>;
+  appVersion(): Promise<AppVersionReport>;
 }
 
 export function createCliAdapter(runner: CliRunner = runCli): CliAdapter {
@@ -88,6 +93,7 @@ export function createCliAdapter(runner: CliRunner = runCli): CliAdapter {
     invoke: (argv) => enqueue(() => invoke(argv)),
     snapshot: () => enqueue(() => invoke<SnapshotReport>(['snapshot'])),
     runtimeStatus: () => enqueue(() => invoke<RuntimeStatus>(['env'])),
+    appVersion: () => enqueue(() => invoke<AppVersionReport>(['version'])),
   };
 }
 

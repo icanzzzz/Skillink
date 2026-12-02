@@ -1,7 +1,7 @@
 # Skillink 项目架构（v2.0）
 
 > 日期：2026-11-01
-> 状态：v2.0 MVP + hardening + i18n + batch import + language pack refresh + installed skill version grouping + git-first control plane（2026-11-01）+ control plane switching（2026-11-06）
+> 状态：v2.0 MVP + hardening + i18n + batch import + language pack refresh + installed skill version grouping + git-first control plane（2026-11-01）+ control plane switching（2026-11-06）+ app version display（2026-12-02）
 > 文档基线：`013c5e2 feat(core): make route the sole source for target projection` + 2026-11-01 git 控制面、自动提交与回退修订
 > 取代：v1.2 的 `skills.json` 公用库模型
 > 路径约定：`<user>`、`<repo>` 为占位符；Windows 使用 `%USERPROFILE%`，Linux/macOS 使用 `~`。
@@ -152,13 +152,14 @@ apps/
 ├─ cli/                      # CLI 入口、命令注册、人类/JSON 输出
 │  └─ src/
 │     ├─ run.ts              # program 构建、runtime、错误映射
+│     ├─ app-version.ts      # 根 package.json 的唯一版本常量（构建期内联）
 │     ├─ cli-context.ts      # 输出与公共选项
 │     ├─ command-runtime.ts  # paths / ensureHome / mutate / exitCode
 │     ├─ mutation.ts         # 写命令加锁与自动提交
 │     ├─ commit-message.ts   # CLI scope 与提交信息
 │     ├─ bootstrap.ts        # init 编排
 │     ├─ specs.ts            # name@version 参数解析
-│     └─ commands/           # init/migrate/env/snapshot/control-plane/locale/skill/package/target/route/lifecycle
+│     └─ commands/           # init/migrate/env/version/snapshot/control-plane/locale/skill/package/target/route/lifecycle
 ├─ desktop/
 │  ├─ src/main/              # Electron 主进程：窗口、IPC、CLI 适配、控制面/语言 IPC、错误本地化、内置语言包同步
 │  ├─ src/preload/           # contextBridge 白名单 API
@@ -205,7 +206,7 @@ CLI ------------------------> @skillink/core -> @skillink/shared
 |---|---|
 | `shared/src/schemas.ts` | route/package/skill 三配置、settings 与语言包 schema |
 | `shared/src/control-plane.ts` | 控制面清单 schema、清单路径、路径展开/规范化与去重 |
-| `shared/src/reports.ts` | CLI/GUI 共用的报告、快照和错误类型 |
+| `shared/src/reports.ts` | CLI/GUI 共用的报告、快照、版本和错误类型 |
 | `shared/src/skill-directory.ts` | 解析 `<name>@<version>` 目录名 |
 | `shared/src/spec.ts` | 共享 `name@version` 解析 |
 | `core/src/config-store.ts` | 三份配置的唯一只读加载入口 |
@@ -230,6 +231,8 @@ CLI ------------------------> @skillink/core -> @skillink/shared
 | `core/src/import-skill.ts` / `skill-scan.ts` | 单包导入与批量扫描 |
 | `apps/cli/src/mutation.ts` | CLI 写命令加锁与自动提交编排；`init` 使用 `bootstrap.ts`，`rollback` 由 core 自带锁 |
 | `apps/cli/src/run.ts` | 启动时解析当前控制面并固定；无当前控制面时交给 runtime 报错 |
+| `apps/cli/src/app-version.ts` | 从根 `package.json` 内联 `name`/`version`，作为 `-V` 与 `version` 的唯一版本源 |
+| `apps/cli/src/commands/version.ts` | `version [--json]`；不依赖控制面，不初始化 home |
 | `apps/cli/src/commands/control-plane.ts` | `control-plane list/add/use` |
 | `desktop/src/main/ipc.ts` | IPC 白名单、Zod 输入校验、sender 校验 |
 | `desktop/src/main/bundled-language.ts` | 启动时刷新版本过旧或缺 key 的内置 `zh-CN` 语言包，保护自定义包 |
@@ -240,6 +243,7 @@ CLI ------------------------> @skillink/core -> @skillink/shared
 | `desktop/src/renderer/src/skills/` | `SkillsView`、`SkillImportDialog`、`SkillBatchCard`、`InstalledSkillCard` 与 `skill-batch` |
 | `desktop/src/renderer/src/targets/` | `TargetsView`、`AddTargetDialog`、`TargetCard`、`AssignPackageDialog` 与 `route-draft` |
 | `desktop/src/renderer/src/ControlPlaneDialog.tsx` | 控制面列表、添加、切换与错误展示 |
+| `desktop/src/renderer/src/AppVersion.tsx` | 侧栏底部版本展示与不可用占位 |
 | `desktop/src/preload/index.ts` | `window.skillink` 白名单 API |
 
 原根目录的 `PackagesView.tsx`、`SkillsView.tsx`、`TargetsView.tsx`、`targetAssignment.ts` 由上述按领域拆分的组件取代。
@@ -861,12 +865,15 @@ skillink apply|status|doctor|gc
 skillink history
 skillink rollback
 skillink env
+skillink version
 skillink locale list|install|use|remove
 ```
 
 `add` 是 `skill add` 的顶层别名。`route remove` 支持 `--force`，用于移除会导致剩余图不可解析的 route entry。
 
-CLI 启动时解析一次当前控制面并在整个命令生命周期内固定：`SKILLINK_HOME` > 控制面清单 `active`；两者都没有时，需要控制面的命令抛 `CONTROL_PLANE_REQUIRED`，提示 `control-plane add <path>` 或设置 `SKILLINK_HOME`。`control-plane list|add|use`、`env` 等不依赖当前控制面的命令仍可运行。`init` 成功后把初始化的目录登记进清单。
+CLI 启动时解析一次当前控制面并在整个命令生命周期内固定：`SKILLINK_HOME` > 控制面清单 `active`；两者都没有时，需要控制面的命令抛 `CONTROL_PLANE_REQUIRED`，提示 `control-plane add <path>` 或设置 `SKILLINK_HOME`。`control-plane list|add|use`、`env`、`version` 等不依赖当前控制面的命令仍可运行。`init` 成功后把初始化的目录登记进清单。
+
+**版本查询**：`skillink version` 是版本查询的唯一 CLI 入口。版本来自构建时内联的根 `package.json`；`-V, --app-version` 与 `version` 输出同一个裸 semver（例如 `1.1.0`）。该命令不依赖当前控制面，不调用 `runtime.paths()` / `ensureHome()`，不访问 Git；`--json` 输出 `{"name":"skillink","version":"1.1.0"}`，退出码 `0`。GUI 的侧栏版本只经此命令获取。
 
 `target remove` 会先按 target 的 package 解析结果清理目标目录中的 skill 目录/链接，再删除 route 条目；普通文件、目标目录本身和 `skills/` 库内容保留。
 
@@ -911,6 +918,7 @@ gc
 history
 rollback
 env
+version
 locale list|install|use|remove
 ```
 
@@ -962,6 +970,7 @@ drift / missing       -> apply
 - **Doctor**：健康检查；
 - **Language**：安装/切换/删除语言包，显示 nativeName、版本和翻译覆盖率；切换后立即刷新界面，删除当前语言回到英文；
 - **控制面**：侧栏底部按钮显示当前控制面，点击打开选择弹窗；列表展示全部已登记路径，当前项显示徽标；点击非当前项或“切换”调用 `control-plane use`；“添加控制面”通过文件夹选择器调用 `control-plane add`。
+- **版本**：侧栏底部控制面按钮之后显示 `v<version>`；版本经 `skillink version --json` 获取，读取失败或 CLI 不可用时显示 `v—`，并提供可访问的 `title` / `aria-label`。
 
 GUI 交互约定：
 
@@ -996,6 +1005,8 @@ GUI 的刷新通过一次只读 `skillink snapshot --json` 获取 skills、packa
 
 GUI 启动时通过 `skillink env --json` 检测 git；不可用时在侧栏语言切换上方显示提示，说明控制面版本历史、自动提交与回退不可用。
 
+版本显示独立于控制面：启动时在 `snapshot` 刷新完成后异步读取一次，切换控制面不重新读取；读取失败只改变占位符，不弹 toast、不写页面错误，也不阻塞 `snapshot` / `env` 刷新。
+
 ### 7.3 双入口与安装包
 
 GUI 和 CLI 是两个入口，但 **CLI 是唯一业务入口**：
@@ -1006,6 +1017,8 @@ Renderer -> preload -> main/ipc.ts -> main/cli-adapter.ts
 ```
 
 桌面端主进程不 import `@skillink/core`；它把每个 IPC 请求翻译成 CLI argv，并在同一进程内调用 `runCli`。这样没有子进程启动成本，同时避免 GUI 和 CLI 各自维护一套 Core 调用。所有命令通过一个 Promise 队列串行执行，避免写操作和 `snapshot` 交叉。CLI/Core 代码会打入桌面端主进程，因此这不是物理进程隔离；如果以后需要隔离，只需替换 `cli-adapter`。
+
+版本同样走这条链路：`Renderer.getAppVersion()` -> preload `skillink:app-version` -> main/ipc.ts -> `cli.appVersion()` -> `version --json` -> `runCli`。CLI 的版本常量在构建时从根 `package.json` 内联；安装包文件名继续使用 `apps/desktop/package.json` 的版本；测试锁定根、CLI、桌面三个 manifest 的版本一致。
 
 CLI 和 GUI 仍共享同一个控制面：
 
@@ -1142,13 +1155,14 @@ MVP 不依赖数据库；所有状态从三个数据配置、`skills/` 内容和
 
 ## 10. 测试策略
 
-当前验证（2026-11-13）：87 个测试文件、约 610 个用例（以 `pnpm test` 实测为准）；`npx tsc -p tsconfig.json --noEmit` 与 `electron-vite build` 通过。依赖真实 junction/symlink 与特殊权限的 34 个用例在受限沙箱下失败，属环境限制而非实现缺陷。
+当前验证（2026-12-02）：92 个测试文件、741 个用例（以 `pnpm test` 实测为准）；`pnpm typecheck` 与 `pnpm build` 通过。依赖真实 junction/symlink 与特殊权限的用例需在允许创建链接的环境运行；DSH 受限沙箱会把 junction 识别为普通目录，导致 46 个既有链接用例假失败，沙箱外全量通过。
 
 | 层级 | 内容 |
 |---|---|
 | 单元测试 | schema、package 图、环检测、skill 冲突、路径策略、链接计划、git、锁、回退、GC、迁移 |
 | 集成测试 | 临时目录、真实 junction/symlink、冲突、崩溃恢复 |
 | CLI 测试 | 完整 skill -> package -> route -> apply 闭环、迁移、回滚、批量扫描 |
+| 版本测试 | 根/CLI/桌面 manifest 版本一致、`version` 与 `-V` 输出一致、`version --json` 契约、desktop adapter/IPC、侧栏占位与 i18n key 覆盖 |
 | Git 测试 | 控制面/skills 初始化、ignore/attributes、自动提交顺序、无空提交、锁、history、rollback 内容恢复与失败恢复 |
 | GUI 测试 | IPC schema、页面渲染、空状态、组合展示、target/route 生命周期、apply 预览、批量安装、已安装技能版本聚合与目录链接警告 |
 | 桌面/i18n 测试 | 语言包 schema/覆盖率、内置包启动刷新、安装卡片预填名称与默认版本、已安装技能版本切换 |
@@ -1181,6 +1195,7 @@ MVP 不依赖数据库；所有状态从三个数据配置、`skills/` 内容和
 20. `control-plane add` 首个项自动激活，后续 add 不改变 active；`use` 拒绝未登记路径；Windows 路径去重大小写不敏感；
 21. `SKILLINK_HOME` 覆盖清单 active；`init` 成功后登记控制面，测试专用 context 覆盖不写清单；
 22. GUI 无当前控制面时显示添加面板；切换后刷新 snapshot、git 状态和语言；`SKILLINK_HOME` 生效时禁用切换并显示提示。
+23. `skillink version` 与 `-V` 输出同一版本，`version --json` 为 `{name,version}`；GUI 侧栏底部显示 `v<version>`，CLI 失败时显示 `v—`，且不阻塞 snapshot/env 刷新。
 
 ### 10.1 已知限制
 
@@ -1247,16 +1262,18 @@ MVP 不依赖数据库；所有状态从三个数据配置、`skills/` 内容和
 36. `control-plane list|add|use` 可用；无当前控制面时依赖命令返回 `CONTROL_PLANE_REQUIRED`；
 37. `SKILLINK_HOME` 覆盖清单 active；`init` 成功后把目录登记进清单；
 38. GUI 侧栏可查看、添加、切换控制面；无当前控制面时显示添加面板；切换后重载 snapshot、runtime 和语言；`SKILLINK_HOME` 生效时显示覆盖提示并禁用切换。
+39. GUI 侧栏底部（控制面按钮之后）显示 `v<version>`；版本由 `skillink version --json` 经 preload/IPC/CLI 获取；CLI 不可用或读取失败时显示 `v—`，且不阻塞 snapshot/env 刷新。
 
 ---
 
 ### 11.1 当前实现验证
 
-- `pnpm test`：87 个测试文件、约 610 个用例（以实测为准；2026-11-13 记录）；其中 34 个依赖 junction/symlink 与特殊权限的用例需在允许创建链接的机器上运行；
+- `pnpm test`：92 个测试文件、741 个用例全部通过（2026-12-02 实测，沙箱外）；DSH 受限沙箱把 junction 识别为普通目录，46 个既有链接用例会假失败，属环境限制；
 - `pnpm typecheck`：通过；
 - `pnpm build`：CLI 与 Electron 桌面端构建成功；
 - 真实 CLI E2E：skill 安装、package 创建、target/route、apply、status/doctor、冲突修复、gc dry-run 均跑通；
-- 桌面冒烟：旧版 `zh-CN` 语言包在启动后自动刷新到内置版本，版本输入框显示 `1.0.0`，不显示 hash；
+- 版本接口：构建后的 `node apps/cli/dist/index.js version` 与 `-V` 均输出 `1.1.0`，`version --json` 输出 `{"name":"skillink","version":"1.1.0"}`；
+- 桌面冒烟：旧版 `zh-CN` 语言包在启动后自动刷新到内置版本，侧栏底部显示 `v1.1.0`，snapshot/env 正常加载；
 - hardening 验证：内容完整性篡改、apply 预检/回滚、导入限制、路径展开、文件锁重试、IPC sender、大小写冲突、frontmatter、GUI 生命周期均有测试覆盖。
 
 ---

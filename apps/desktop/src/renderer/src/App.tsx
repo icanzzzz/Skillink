@@ -30,6 +30,7 @@ import { useToast } from './Feedback.js';
 import { useI18n } from './i18n.js';
 import { LanguageDialog, LanguageTrigger } from './LanguageDialog.js';
 import { GitUnavailableNotice } from './GitUnavailableNotice.js';
+import { AppVersion } from './AppVersion.js';
 import { PackagesView } from './packages/PackagesView.js';
 import { SkillsView } from './skills/SkillsView.js';
 import { SnapshotView } from './SnapshotView.js';
@@ -175,6 +176,7 @@ export function App({ api }: AppProps) {
   const [busy, setBusy] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
   const [gitAvailable, setGitAvailable] = useState<boolean | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   const [controlPlaneState, setControlPlaneState] =
     useState<ControlPlaneState | null>(null);
   const [controlPlaneOpen, setControlPlaneOpen] = useState(false);
@@ -214,8 +216,19 @@ export function App({ api }: AppProps) {
       .catch(() => setGitAvailable(null));
   }
 
+  function loadAppVersion(): void {
+    if (!client) {
+      return;
+    }
+
+    void client
+      .getAppVersion()
+      .then((report) => setAppVersion(report.version))
+      .catch(() => setAppVersion(null));
+  }
+
   useEffect(() => {
-    void refresh();
+    void refresh().then(() => loadAppVersion());
     reloadRuntimeStatus();
   }, []);
 
@@ -448,6 +461,7 @@ export function App({ api }: AppProps) {
               {controlPlaneState?.active ?? t('controlPlane.notSelected')}
             </code>
           </button>
+          <AppVersion version={appVersion} />
         </div>
       </aside>
 
